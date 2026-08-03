@@ -39,7 +39,8 @@ use trustgrant::{
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;
 
-const SIGNATURE: &str = "test-signature-1";
+const SIGNATURE: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 impl SignatureVerifier for FakeSignatureVerifier {
     fn verify_signature(
@@ -88,7 +89,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -175,10 +176,7 @@ fn make_recognize_draft() -> TrustGrantDraft {
                     )])),
                 )]),
             ),
-            Some(RawOperationScope::new(
-                Some(vec!["recognize".into()]),
-                None,
-            )),
+            Some(RawOperationScope::new(Some(vec!["recognize".into()]), None)),
         ),
     );
     let resource_scope = RawResourceScope::new(types);
@@ -237,10 +235,7 @@ fn make_mint_draft() -> TrustGrantDraft {
                     )])),
                 )]),
             ),
-            Some(RawOperationScope::new(
-                Some(vec!["create".into()]),
-                None,
-            )),
+            Some(RawOperationScope::new(Some(vec!["create".into()]), None)),
         ),
     );
     let resource_scope = RawResourceScope::new(types);
@@ -519,7 +514,7 @@ fn custom_operation_request() -> EvaluationRequest {
         .insert_audience_principal_selector("actor", "player-123")
         .unwrap_or_else(|error| panic!("principal selector should be valid: {error}"));
 
-    request
+    request.verify_selectors()
 }
 
 // ---------------------------------------------------------------------------

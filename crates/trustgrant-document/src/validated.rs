@@ -15,10 +15,10 @@ use trustgrant_domain::{
 };
 use trustgrant_error::TrustGrantError;
 use trustgrant_error::limits::{
-    MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_RESOURCE_TYPES,
-    MAX_SELECTOR_EXPRESSION_BYTES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR, MAX_SELECTOR_VALUE_BYTES,
-    MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE, ensure_collection_limit,
-    ensure_string_limit,
+    MAX_AUDIENCE_ENTRIES, MAX_INTEROPERABILITY_PROFILE_NAME_BYTES, MAX_OPERATIONS_PER_SCOPE,
+    MAX_RESOURCE_TYPES, MAX_SELECTOR_EXPRESSION_BYTES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR,
+    MAX_SELECTOR_VALUE_BYTES, MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE,
+    ensure_collection_limit, ensure_string_limit,
 };
 
 /// A fully validated TrustGrant document ready for evaluation.
@@ -217,10 +217,19 @@ impl TryFrom<RawTrustGrantDocument> for ValidatedTrustGrantDocument {
             validate_audience_entries("default_audience_scope", raw.default_audience_scope)?;
         let resource_scope = validate_resource_scope(raw.resource_scope)?;
         let global_time_window = validate_global_constraints(raw.global_constraints)?;
-        let revocation = raw.revocation.map(ValidatedRevocation::from_raw);
+        let revocation = raw
+            .revocation
+            .as_ref()
+            .map(ValidatedRevocation::from_raw)
+            .transpose()?;
         let issuer_principal = raw
             .issuer_principal
             .map(ValidatedPrincipal::try_from)
+            .transpose()?;
+        let interoperability_profile = raw
+            .interoperability_profile
+            .as_ref()
+            .map(validate_interoperability_profile)
             .transpose()?;
 
         Ok(Self {
@@ -237,7 +246,7 @@ impl TryFrom<RawTrustGrantDocument> for ValidatedTrustGrantDocument {
             issued_at: raw.issued_at,
             signature,
             issuer_principal,
-            interoperability_profile: raw.interoperability_profile,
+            interoperability_profile,
         })
     }
 }
@@ -444,6 +453,18 @@ impl ValidatedOperationScope {
 
         ensure_no_duplicate_operations(&allow)?;
         ensure_no_duplicate_operations(&deny)?;
+
+        // The engine checks the deny list before the allow list, so an
+        // operation listed in both would be silently denied. Reject the
+        // overlap explicitly to keep the wire consistent with the builder.
+        if let Some(overlap) = allow.iter().find(|allowed| {
+            deny.iter()
+                .any(|denied| denied.as_str() == allowed.as_str())
+        }) {
+            return Err(TrustGrantError::OverlappingOperationAllowDeny {
+                operation: overlap.as_str().to_owned(),
+            });
+        }
 
         Ok(Self { allow, deny })
     }
@@ -734,12 +755,17 @@ impl ValidatedRevocation {
         }
     }
 
-    fn from_raw(raw: RawRevocation) -> Self {
-        Self {
+    fn from_raw(raw: &RawRevocation) -> Result<Self, TrustGrantError> {
+        Ok(Self {
             revocable: raw.revocable,
-            revocation_endpoint: raw.revocation_endpoint,
+            revocation_endpoint: normalize_non_empty_string(
+                "revocation_endpoint",
+                &raw.revocation_endpoint,
+                None,
+            )?
+            .into(),
             post_revocation_effect: raw.post_revocation_effect,
-        }
+        })
     }
 
     /// Revocable flag participates in revocation policy.
@@ -774,15 +800,21 @@ fn validate_resource_scope(
 ) -> Result<BTreeMap<ResourceTypeName, ValidatedResourceType>, TrustGrantError> {
     ensure_collection_limit("resource_scope.types", raw.types.len(), MAX_RESOURCE_TYPES)?;
 
-    raw.types
-        .into_iter()
-        .map(|(resource_type_name, raw_resource_type)| {
-            let resource_type_name = ResourceTypeName::new(resource_type_name)?;
-            let resource_type = validate_resource_type(raw_resource_type)?;
+    let mut types = BTreeMap::new();
+    for (resource_type_name, raw_resource_type) in raw.types {
+        let resource_type_name = ResourceTypeName::new(resource_type_name)?;
+        // Distinct wire keys can normalize to the same name (e.g. " item " and
+        // "item"). Reject the collision instead of silently merging (last-wins).
+        if types.contains_key(&resource_type_name) {
+            return Err(TrustGrantError::DuplicateResourceType {
+                resource_type: resource_type_name.as_str().to_owned(),
+            });
+        }
+        let resource_type = validate_resource_type(raw_resource_type)?;
+        types.insert(resource_type_name, resource_type);
+    }
 
-            Ok((resource_type_name, resource_type))
-        })
-        .collect()
+    Ok(types)
 }
 
 fn validate_resource_type(raw: RawResourceType) -> Result<ValidatedResourceType, TrustGrantError> {
@@ -846,6 +878,37 @@ fn validate_global_constraints(
     )?))
 }
 
+/// Validates a declared interoperability profile.
+///
+/// The profile name must be a non-empty token (no whitespace or control
+/// characters) bounded by [`MAX_INTEROPERABILITY_PROFILE_NAME_BYTES`].
+///
+/// # Errors
+///
+/// Returns [`TrustGrantError`] when the name is empty, contains whitespace or
+/// control characters, or exceeds the byte limit.
+fn validate_interoperability_profile(
+    raw: &InteroperabilityProfile,
+) -> Result<InteroperabilityProfile, TrustGrantError> {
+    let name = normalize_non_empty_string(
+        "interoperability_profile.name",
+        &raw.name,
+        Some(MAX_INTEROPERABILITY_PROFILE_NAME_BYTES),
+    )?;
+
+    if let Some(character) = name
+        .chars()
+        .find(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(TrustGrantError::InvalidStringFieldCharacter {
+            field: "interoperability_profile.name",
+            character,
+        });
+    }
+
+    Ok(InteroperabilityProfile::new(name, raw.version))
+}
+
 fn validate_audience_entries(
     scope_name: &'static str,
     raw: Option<Vec<RawAudienceEntry>>,
@@ -861,13 +924,18 @@ fn validate_audience_entries(
             if !seen_authorities.insert(authority_id.clone()) {
                 return Err(TrustGrantError::DuplicateAudienceAuthority);
             }
+            // Principal scopes are mandatory: an entry without one would
+            // silently grant the audience full principal latitude. This keeps
+            // the wire consistent with the draft builder invariant.
+            let principal_scope = entry.principal_scope.ok_or_else(|| {
+                TrustGrantError::AudienceEntryWithoutPrincipalScope {
+                    authority_id: authority_id.to_string(),
+                }
+            })?;
             Ok(ValidatedAudienceEntry::new(
                 authority_id,
                 validate_scope(scope_name, entry.scope)?,
-                entry
-                    .principal_scope
-                    .map(|scope| validate_scope(scope_name, scope))
-                    .transpose()?,
+                Some(validate_scope(scope_name, principal_scope)?),
             ))
         })
         .collect()
@@ -923,7 +991,15 @@ fn validate_selectors(
 
 fn validate_selector(raw: RawSelector) -> Result<ValidatedSelector, TrustGrantError> {
     let kind = SelectorKind::new(raw.kind)?;
-    let values = normalize_non_empty_strings(raw.values)?;
+    let values = if kind.kind_index() == Some(0) {
+        // Built-in `authority` selector values must match AuthorityId
+        // normalization (scheme/host lowercased) so that a deny value like
+        // "HTTPS://X" actually matches requests, instead of silently bypassing
+        // (or an allow value being dead).
+        normalize_authority_selector_values(raw.values)?
+    } else {
+        normalize_non_empty_strings(raw.values)?
+    };
     let expressions = validate_selector_expressions(raw.expressions)?;
 
     if raw.all && (!values.is_empty() || !expressions.is_empty()) {
@@ -940,6 +1016,37 @@ fn validate_selector(raw: RawSelector) -> Result<ValidatedSelector, TrustGrantEr
         values,
         expressions,
     })
+}
+
+/// Normalizes values of a built-in `authority` selector through
+/// [`AuthorityId`], producing the same lowercased form the evaluator compares
+/// against.
+///
+/// # Errors
+///
+/// Returns the underlying [`TrustGrantError`] when a value is not a valid
+/// authority identifier.
+fn normalize_authority_selector_values(
+    values: Option<Vec<CompactString>>,
+) -> Result<Vec<String>, TrustGrantError> {
+    let values = values.unwrap_or_default();
+    ensure_collection_limit(
+        "selector.values",
+        values.len(),
+        MAX_SELECTOR_VALUES_PER_SELECTOR,
+    )?;
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut normalized = Vec::with_capacity(values.len());
+    for value in values {
+        let authority = AuthorityId::new(value.as_str())?;
+        let normalized_value = authority.as_str().to_owned();
+        if seen.insert(normalized_value.clone()) {
+            normalized.push(normalized_value);
+        }
+    }
+
+    Ok(normalized)
 }
 
 fn validate_selector_expressions(
@@ -1044,11 +1151,11 @@ mod tests {
 
     use super::{ValidatedOperationScope, ValidatedSelector, ValidatedTrustGrantDocument};
     use crate::raw::{
-        RawAudienceEntry, RawGlobalConstraints, RawMintingConstraints, RawOperationScope,
-        RawResourceScope, RawResourceType, RawRevocation, RawScope, RawSelector,
+        InteroperabilityProfile, RawAudienceEntry, RawGlobalConstraints, RawMintingConstraints,
+        RawOperationScope, RawResourceScope, RawResourceType, RawRevocation, RawScope, RawSelector,
         RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
     };
-    use trustgrant_domain::{OperationName, SelectorKind, Utf16Key};
+    use trustgrant_domain::{SelectorKind, Utf16Key};
     use trustgrant_error::TrustGrantError;
     use trustgrant_error::limits::{
         MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_RESOURCE_TYPES,
@@ -1070,7 +1177,7 @@ mod tests {
           "key_id":"root-key-1",
           "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
           "capabilities":{"recognize":true,"mint":false},
-          "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+          "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}],
           "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
           "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
           "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
@@ -1276,7 +1383,10 @@ mod tests {
                 RawAudienceEntry::new(
                     format!("https://audience{}.example.com", i),
                     RawScope::all(),
-                    None,
+                    Some(RawScope::allow(vec![RawSelector::values(
+                        "actor",
+                        vec!["player".into()],
+                    )])),
                 )
             })
             .collect();
@@ -1473,6 +1583,7 @@ mod tests {
             .as_mut()
             .and_then(|selectors| selectors.first_mut())
         {
+            selector.kind = "namespace".into();
             selector.values = Some(vec!["a".into(), "a".into(), "b".into(), "a".into()]);
         }
 
@@ -1656,6 +1767,7 @@ mod tests {
         if let Some(selectors) = raw.target_scope.allow.as_mut()
             && let Some(selector) = selectors.first_mut()
         {
+            selector.kind = "namespace".into();
             selector.all = true;
             selector.values = Some(vec!["should-not-be-here".into()]);
         }
@@ -1702,6 +1814,210 @@ mod tests {
         assert_eq!(
             validated,
             Err(TrustGrantError::EmptyStringField("signature"))
+        );
+    }
+
+    // ── B2: duplicate resource types after normalization ─────────────
+
+    #[test]
+    fn validated_document_rejects_duplicate_resource_type_after_normalization() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(item) = raw
+            .resource_scope
+            .types
+            .get(&Utf16Key::new("item"))
+            .cloned()
+        {
+            raw.resource_scope
+                .types
+                .insert(Utf16Key::new(" item "), item);
+        }
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::DuplicateResourceType {
+                resource_type: "item".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_accepts_distinct_resource_types_with_similar_spacing() {
+        let mut raw = parse_valid_raw_document();
+        let item = raw
+            .resource_scope
+            .types
+            .get(&Utf16Key::new("item"))
+            .cloned()
+            .unwrap_or_else(|| panic!("fixture must have an item type"));
+        raw.resource_scope
+            .types
+            .insert(Utf16Key::new("badge"), item);
+        // " item " would collide with "item"; a distinct name is fine.
+        ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("distinct types should validate: {error}"));
+    }
+
+    // ── B4: interoperability profile validation ──────────────────────
+
+    #[test]
+    fn validated_document_accepts_valid_interoperability_profile() {
+        let mut raw = parse_valid_raw_document();
+        raw.interoperability_profile = Some(InteroperabilityProfile::new("shared_inventory_v1", 1));
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("profile should validate: {error}"));
+        assert_eq!(
+            validated
+                .interoperability_profile()
+                .map(InteroperabilityProfile::name),
+            Some("shared_inventory_v1")
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_empty_interoperability_profile_name() {
+        let mut raw = parse_valid_raw_document();
+        raw.interoperability_profile = Some(InteroperabilityProfile::new("  ", 1));
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::EmptyStringField(
+                "interoperability_profile.name"
+            ))
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_whitespace_interoperability_profile_name() {
+        let mut raw = parse_valid_raw_document();
+        raw.interoperability_profile = Some(InteroperabilityProfile::new("bad name", 1));
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::InvalidStringFieldCharacter {
+                field: "interoperability_profile.name",
+                character: ' ',
+            })
+        );
+    }
+
+    // ── B5: revocation endpoint validation ───────────────────────────
+
+    #[test]
+    fn validated_document_rejects_empty_revocation_endpoint() {
+        let mut raw = parse_valid_raw_document();
+        raw.revocation = Some(RawRevocation::new(true, "  "));
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::EmptyStringField("revocation_endpoint"))
+        );
+    }
+
+    #[test]
+    fn validated_document_accepts_non_empty_revocation_endpoint_with_surrounding_space() {
+        let mut raw = parse_valid_raw_document();
+        raw.revocation = Some(RawRevocation::new(
+            true,
+            "  https://issuer.example.com/revocation  ",
+        ));
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("endpoint should validate: {error}"));
+        assert_eq!(
+            validated
+                .revocation()
+                .unwrap_or_else(|| panic!("revocation should be set"))
+                .revocation_endpoint(),
+            "https://issuer.example.com/revocation"
+        );
+    }
+
+    // ── B6: audience entries require a principal scope ───────────────
+
+    #[test]
+    fn validated_document_rejects_audience_entry_without_principal_scope() {
+        let mut raw = parse_valid_raw_document();
+        raw.default_audience_scope = Some(vec![RawAudienceEntry::new(
+            "https://audience.example.com",
+            RawScope::all(),
+            None,
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::AudienceEntryWithoutPrincipalScope {
+                authority_id: "https://audience.example.com".to_owned(),
+            })
+        );
+    }
+
+    // ── B7: operation allow/deny overlap ─────────────────────────────
+
+    #[test]
+    fn validated_document_rejects_operation_allow_deny_overlap() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(item) = raw.resource_scope.types.get_mut("item") {
+            item.operations = Some(RawOperationScope::new(
+                Some(vec!["recognize".into(), "create".into()]),
+                Some(vec!["create".into()]),
+            ));
+        }
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::OverlappingOperationAllowDeny {
+                operation: "create".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_accepts_operations_with_distinct_allow_and_deny() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(item) = raw.resource_scope.types.get_mut("item") {
+            item.operations = Some(RawOperationScope::new(
+                Some(vec!["recognize".into(), "create".into()]),
+                Some(vec!["create.badge".into()]),
+            ));
+        }
+        ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("distinct allow/deny should validate: {error}"));
+    }
+
+    // ── B9: authority selector values are normalized ─────────────────
+
+    #[test]
+    fn validated_document_normalizes_authority_selector_values() {
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "authority",
+            vec!["HTTPS://TARGET.EXAMPLE.COM".into()],
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("authority selector should validate: {error}"));
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        assert_eq!(
+            selector.values(),
+            &["https://target.example.com"],
+            "authority selector values must be lowercased"
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_invalid_authority_selector_value() {
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "authority",
+            vec!["not-an-authority".into()],
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::InvalidAuthorityIdMissingScheme)
         );
     }
 }

@@ -66,12 +66,16 @@ impl EvaluationEngine {
         request: &EvaluationRequest,
         trustgrant_id: TrustGrantId,
     ) -> EvaluationDecision {
-        // Spec §13 step 0: Reject unverified selectors for mint operations.
-        // Caller-self-asserted selectors must not authorize minting.
-        if matches!(
-            request.operation(),
-            RequestedOperation::Capability(RequestedCapability::Mint)
-        ) && !request.selectors_verified()
+        // Spec §13 step 0: Reject unverified selectors for state-changing
+        // paths. Mint and custom operations are inherently state-changing;
+        // recognize requests that carry an intent ID are mutation requests
+        // too. Caller-self-asserted selectors must not authorize any of them.
+        if !request.selectors_verified()
+            && (matches!(
+                request.operation(),
+                RequestedOperation::Capability(RequestedCapability::Mint)
+            ) || matches!(request.operation(), RequestedOperation::Custom(_))
+                || request.intent_id().is_some())
         {
             tracing::debug!(
                 trustgrant_id = %trustgrant_id,
@@ -918,7 +922,15 @@ mod tests {
                                     allow: None,
                                     deny: None,
                                 },
-                                principal_scope: None,
+                                // Principal scope is mandatory on the wire;
+                                // an all-true scope lets an absent principal
+                                // context pass the audience check so the
+                                // minting-constraint check below is reached.
+                                principal_scope: Some(RawScope {
+                                    all: true,
+                                    allow: None,
+                                    deny: None,
+                                }),
                             }]),
                         },
                         operations: Some(RawOperationScope {
@@ -1101,7 +1113,7 @@ mod tests {
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
             )
@@ -1595,9 +1607,10 @@ mod tests {
     #[test]
     fn evaluation_denies_mint_when_audience_principal_context_is_absent() {
         // When max_per_user is set, the engine demands an audience principal
-        // context.  This test uses a grant whose audience entry has no
-        // principal_scope (so the audience check passes) but the minting
-        // constraints still require principal context for per-user counting.
+        // context.  This test uses a grant whose audience entry declares an
+        // all-true principal scope (so the audience check passes even with an
+        // empty principal context) but the minting constraints still require
+        // principal context for per-user counting.
         //
         // SelectorContext::is_empty() checks whether any selector entries
         // exist (the entries Vec).  Through the public API it is impossible
@@ -2234,7 +2247,7 @@ mod tests {
                                         expressions: None,
                                     }]),
                                 },
-                                principal_scope: None,
+                                principal_scope: Some(RawScope::all()),
                             }]),
                         },
                         operations: Some(RawOperationScope {
@@ -2355,7 +2368,7 @@ mod tests {
                                     allow: None,
                                     deny: None,
                                 },
-                                principal_scope: None,
+                                principal_scope: Some(RawScope::all()),
                             }]),
                         },
                         operations: Some(RawOperationScope {
@@ -2474,7 +2487,7 @@ mod tests {
                             audience_scope: None,
                         },
                         operations: Some(RawOperationScope {
-                            allow: Some(vec!["recognize".into(), "create".into()]),
+                            allow: Some(vec!["create".into()]),
                             deny: Some(vec!["recognize".into()]),
                         }),
                     },
@@ -2566,7 +2579,7 @@ mod tests {
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
         ) {
-            Ok(request) => request,
+            Ok(request) => request.verify_selectors(),
             Err(error) => panic!("evaluation request should be valid: {error}"),
         };
 
@@ -2716,7 +2729,7 @@ mod tests {
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
         ) {
-            Ok(request) => request,
+            Ok(request) => request.verify_selectors(),
             Err(error) => panic!("evaluation request should be valid: {error}"),
         };
 
@@ -2861,7 +2874,7 @@ mod tests {
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
         ) {
-            Ok(request) => request,
+            Ok(request) => request.verify_selectors(),
             Err(error) => panic!("evaluation request should be valid: {error}"),
         };
 
@@ -3292,7 +3305,7 @@ mod tests {
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
         ) {
-            Ok(request) => request,
+            Ok(request) => request.verify_selectors(),
             Err(error) => panic!("evaluation request should be valid: {error}"),
         };
 
@@ -3525,8 +3538,8 @@ mod tests {
           "capabilities":{"recognize":true,"mint":false},
           "default_audience_scope":null,
           "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":[
-            {"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null},
-            {"authority_id":"https://other.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}
+            {"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}},
+            {"authority_id":"https://other.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}
           ]},"operations":{"allow":["recognize"],"deny":null}}}},
           "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
           "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},

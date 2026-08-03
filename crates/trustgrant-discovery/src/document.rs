@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
 
+use base64::Engine;
 use chrono::{DateTime, Utc};
 
 use trustgrant_domain::{AuthorityId, KeyId, PrincipalId, PrincipalKind};
@@ -57,14 +58,30 @@ pub struct PublicKeyMaterial(String);
 impl PublicKeyMaterial {
     /// Creates validated public-key material.
     ///
+    /// The value must be non-empty, within the size limit, and valid standard
+    /// base64. The algorithm-specific decoded length is validated by
+    /// [`AuthorityKeyRecord::new`], which knows the resolved algorithm.
+    ///
     /// # Errors
     ///
-    /// Returns [`TrustGrantError`] when the value is empty after trimming.
+    /// Returns [`TrustGrantError::EmptyStringField`] when the value is empty
+    /// after trimming.
+    ///
+    /// Returns [`TrustGrantError::StringTooLong`] when the value exceeds the
+    /// material size limit.
+    ///
+    /// Returns [`TrustGrantError::InvalidDiscoveryDocument`] when the value is
+    /// not valid standard base64.
     pub fn new(value: impl Into<String>) -> Result<Self, TrustGrantError> {
         let value = value.into();
-        Ok(Self(
-            normalize_non_empty("public_key", &value, MAX_PUBLIC_KEY_MATERIAL_BYTES)?.to_owned(),
-        ))
+        let normalized =
+            normalize_non_empty("public_key", &value, MAX_PUBLIC_KEY_MATERIAL_BYTES)?.to_owned();
+
+        base64::engine::general_purpose::STANDARD
+            .decode(normalized.as_str())
+            .map_err(|_error| TrustGrantError::InvalidDiscoveryDocument)?;
+
+        Ok(Self(normalized))
     }
 
     /// Public-key material should be forwarded to crypto adapters.
@@ -226,6 +243,10 @@ impl AuthorityKeyRecord {
     ///
     /// Returns [`TrustGrantError`] when string fields are invalid or the key
     /// validity window is inverted.
+    ///
+    /// Returns [`TrustGrantError::InvalidDiscoveryDocument`] when the public
+    /// key is not valid base64 or does not decode to the expected length for
+    /// the resolved algorithm (`ed25519` → 32 bytes).
     pub fn new(
         key_id: impl Into<String>,
         algorithm: impl Into<String>,
@@ -237,10 +258,30 @@ impl AuthorityKeyRecord {
             return Err(TrustGrantError::InvalidKeyValidityWindow);
         }
 
+        let algorithm = AlgorithmName::new(algorithm)?;
+        let public_key = PublicKeyMaterial::new(public_key)?;
+
+        // Fail closed on public-key material whose decoded length does not
+        // match the resolved algorithm. Unknown algorithms are deferred to
+        // the `SignatureVerifier` port, whose contract mandates the same
+        // validation.
+        let expected_length = match algorithm.as_str() {
+            "ed25519" => Some(32),
+            _ => None,
+        };
+        if let Some(expected_length) = expected_length {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(public_key.as_str())
+                .map_err(|_error| TrustGrantError::InvalidDiscoveryDocument)?;
+            if decoded.len() != expected_length {
+                return Err(TrustGrantError::InvalidDiscoveryDocument);
+            }
+        }
+
         Ok(Self {
             key_id: KeyId::new(key_id)?,
-            algorithm: AlgorithmName::new(algorithm)?,
-            public_key: PublicKeyMaterial::new(public_key)?,
+            algorithm,
+            public_key,
             not_before,
             not_after,
         })
@@ -453,7 +494,7 @@ mod tests {
             match AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
             ) {
@@ -617,11 +658,11 @@ mod tests {
 
     #[test]
     fn public_key_material_trims_whitespace() {
-        let pk = match PublicKeyMaterial::new("  abc123  ") {
+        let pk = match PublicKeyMaterial::new("  YWJjMTIz  ") {
             Ok(value) => value,
             Err(error) => panic!("should trim and be valid: {error}"),
         };
-        assert_eq!(pk.as_str(), "abc123");
+        assert_eq!(pk.as_str(), "YWJjMTIz");
     }
 
     #[test]
@@ -643,14 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn public_key_material_accepts_control_characters() {
-        // normalize_non_empty only checks emptiness and length; control
-        // characters are not rejected for raw binary material.
-        let pk = match PublicKeyMaterial::new("abc\tdef\nghi") {
-            Ok(value) => value,
-            Err(error) => panic!("control chars should be accepted: {error}"),
-        };
-        assert_eq!(pk.as_str(), "abc\tdef\nghi");
+    fn public_key_material_rejects_non_base64_control_characters() {
+        // Public-key material is base64-encoded; characters outside the
+        // standard base64 alphabet (including control characters) must be
+        // rejected.
+        let result = PublicKeyMaterial::new("abc\tdef\nghi");
+        assert!(matches!(
+            result,
+            Err(TrustGrantError::InvalidDiscoveryDocument)
+        ));
     }
 
     #[test]
@@ -658,6 +700,57 @@ mod tests {
         let too_long = "a".repeat(MAX_PUBLIC_KEY_MATERIAL_BYTES + 1);
         let result = PublicKeyMaterial::new(&too_long);
         assert!(matches!(result, Err(TrustGrantError::StringTooLong { .. })));
+    }
+
+    #[test]
+    fn public_key_material_rejects_invalid_base64() {
+        // '-' is not part of the standard base64 alphabet.
+        let result = PublicKeyMaterial::new("base64-public-key");
+        assert!(matches!(
+            result,
+            Err(TrustGrantError::InvalidDiscoveryDocument)
+        ));
+    }
+
+    #[test]
+    fn public_key_material_rejects_unpadded_base64() {
+        // The wire format uses padded standard base64.
+        let result = PublicKeyMaterial::new("YWJjMTIz");
+        assert!(result.is_ok());
+        let unpadded_result = PublicKeyMaterial::new("YWJjMTI");
+        assert!(matches!(
+            unpadded_result,
+            Err(TrustGrantError::InvalidDiscoveryDocument)
+        ));
+    }
+
+    #[test]
+    fn authority_key_record_rejects_wrong_length_public_key() {
+        // 16 bytes is not a valid ed25519 public key length (32 bytes).
+        let result = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAA==",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+        assert_eq!(result, Err(TrustGrantError::InvalidDiscoveryDocument));
+    }
+
+    #[test]
+    fn authority_key_record_accepts_valid_length_base64_public_key() {
+        let result = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+        assert!(
+            result.is_ok(),
+            "32-byte base64 key should be accepted: {:?}",
+            result.err()
+        );
     }
 
     // ============================================================
@@ -911,11 +1004,11 @@ mod tests {
 
     #[test]
     fn public_key_material_as_ref_and_borrow() {
-        let pk = PublicKeyMaterial::new("base64-key")
+        let pk = PublicKeyMaterial::new("YWJjMTIz")
             .unwrap_or_else(|e| panic!("PublicKeyMaterial::new failed: {e}"));
-        assert_eq!(pk.as_ref(), "base64-key");
+        assert_eq!(pk.as_ref(), "YWJjMTIz");
         let borrowed: &str = pk.borrow();
-        assert_eq!(borrowed, "base64-key");
+        assert_eq!(borrowed, "YWJjMTIz");
     }
 
     #[test]
@@ -955,8 +1048,14 @@ mod tests {
         // When not_before == not_after, the key is valid for exactly one
         // instant.
         let ts = fixed_timestamp(2026, 4, 7, 12, 0, 0);
-        let key = AuthorityKeyRecord::new("root-key-1", "ed25519", "base64-key", ts, ts)
-            .unwrap_or_else(|error| panic!("key should be valid: {error}"));
+        let key = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            ts,
+            ts,
+        )
+        .unwrap_or_else(|error| panic!("key should be valid: {error}"));
 
         assert!(key.is_active_at(ts));
         assert!(!key.is_active_at(make_fixed_timestamp_minus_1s(ts)));
@@ -969,7 +1068,7 @@ mod tests {
         match AuthorityKeyRecord::new(
             "test-key",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         ) {

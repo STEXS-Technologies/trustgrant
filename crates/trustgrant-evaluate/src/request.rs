@@ -141,6 +141,15 @@ impl SelectorContext {
         self.entries.is_empty()
     }
 
+    /// A deterministic, canonical key over the selector context contents.
+    ///
+    /// The key must be invariant under case variants of built-in selector
+    /// kinds (`actor`/`Actor`/`ACTOR` classify as the same built-in kind) and
+    /// under insertion ordering. It is used to key per-principal mint
+    /// counters — without kind canonicalization, a caller could multiply
+    /// `max_per_user` by re-presenting the same principal under different
+    /// kind spellings. Selector *values* are left as-is (actor names and
+    /// user-defined values are identity).
     pub(crate) fn stable_key(&self) -> String {
         let mut entries: Vec<(&str, Vec<&str>)> = self
             .entries
@@ -148,7 +157,10 @@ impl SelectorContext {
             .map(|entry| {
                 let mut values: Vec<&str> = entry.values.iter().map(String::as_str).collect();
                 values.sort_unstable();
-                (entry.kind.as_str(), values)
+                (
+                    canonical_stable_kind(entry.kind.as_str(), entry.kind.kind_index()),
+                    values,
+                )
             })
             .collect();
         entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
@@ -168,6 +180,22 @@ impl SelectorContext {
                 key.push(';');
                 key
             })
+    }
+}
+
+/// Maps a selector kind to its canonical stable-key string.
+///
+/// Built-in selector kinds are matched case-insensitively by
+/// [`SelectorKind`]'s classification, so the stable key must use the
+/// canonical classification spelling rather than the caller-supplied
+/// spelling. User-defined ("Other") kinds are exact identity and keep their
+/// original value.
+const fn canonical_stable_kind(raw: &str, kind_index: Option<usize>) -> &str {
+    match kind_index {
+        Some(0) => "authority",
+        Some(1) => "namespace",
+        Some(2) => "actor",
+        Some(_) | None => raw,
     }
 }
 
@@ -621,6 +649,18 @@ impl EvaluationRequest {
         self
     }
 
+    /// Re-stamps the evaluation time with the executor's own clock.
+    ///
+    /// Mutation executors must call this inside their transaction boundary
+    /// before evaluation so a caller-supplied (possibly backdated)
+    /// `evaluated_at` cannot widen the grant's time window or bypass
+    /// revocation freshness checks.
+    #[must_use]
+    pub(crate) const fn with_evaluated_at(mut self, evaluated_at: DateTime<Utc>) -> Self {
+        self.evaluated_at = evaluated_at;
+        self
+    }
+
     /// Sets an intent ID for this request.
     ///
     /// An intent ID uniquely identifies an authorization attempt. When set, the
@@ -987,6 +1027,76 @@ mod tests {
         assert_eq!(
             result,
             Err(TrustGrantError::EmptyStringField("selector_context.value"))
+        );
+    }
+
+    #[test]
+    fn stable_key_is_case_invariant_for_builtin_kinds() {
+        let mut lower = SelectorContext::new();
+        lower
+            .insert("actor", "alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        let mut mixed = SelectorContext::new();
+        mixed
+            .insert("Actor", "alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        let mut upper = SelectorContext::new();
+        upper
+            .insert("ACTOR", "alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+
+        assert_eq!(
+            lower.stable_key(),
+            mixed.stable_key(),
+            "actor/Actor must collapse to the same stable key"
+        );
+        assert_eq!(
+            lower.stable_key(),
+            upper.stable_key(),
+            "actor/ACTOR must collapse to the same stable key"
+        );
+    }
+
+    #[test]
+    fn stable_key_preserves_case_sensitive_values_and_other_kinds() {
+        let mut first = SelectorContext::new();
+        first
+            .insert("actor", "Alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        first
+            .insert("team", "Alpha")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        let mut second = SelectorContext::new();
+        second
+            .insert("team", "Alpha")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        second
+            .insert("actor", "Alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+
+        // Insertion ordering must not affect the key.
+        assert_eq!(first.stable_key(), second.stable_key());
+
+        // Actor values are identity: "Alice" != "alice".
+        let mut other_case_value = SelectorContext::new();
+        other_case_value
+            .insert("actor", "alice")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        assert_ne!(
+            first.stable_key(),
+            other_case_value.stable_key(),
+            "actor values are identity and must not be lowercased"
+        );
+
+        // User-defined ("Other") kinds are exact identity: "team" != "Team".
+        let mut other_case_kind = SelectorContext::new();
+        other_case_kind
+            .insert("Team", "Alpha")
+            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+        assert_ne!(
+            first.stable_key(),
+            other_case_kind.stable_key(),
+            "user-defined selector kinds are identity and must not be canonicalized"
         );
     }
 

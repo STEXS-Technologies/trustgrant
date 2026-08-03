@@ -16,7 +16,8 @@ use super::{VerificationMetadata, VerificationPosture, VerifiedTrustGrant};
 /// Returns [`TrustGrantError::KeyIdMismatch`] if the key IDs differ.
 ///
 /// Returns [`TrustGrantError::SignatureProfileMismatch`] if the signature
-/// profile's canonicalization name does not match the expected profile.
+/// profile's format does not match the resolved key algorithm or the
+/// canonicalization name does not match the expected profile.
 ///
 /// Returns [`TrustGrantError::SignerKeyInactive`] if the key record is not
 /// active at the verification timestamp.
@@ -44,11 +45,22 @@ pub fn ensure_metadata_matches_document(
         return Err(TrustGrantError::KeyIdMismatch);
     }
 
-    if signer_binding
+    // The signature-profile format must match the resolved key's algorithm
+    // (`jcs+ed25519` for an ed25519 key). Any other format is a protocol
+    // violation and must fail closed.
+    let expected_format = format!("jcs+{}", signer_binding.key_record().algorithm().as_str());
+    if signer_binding.signature_profile().format().as_str() != expected_format {
+        return Err(TrustGrantError::SignatureProfileMismatch);
+    }
+
+    // Canonicalization names are compared case-insensitively: cross-
+    // implementation profiles legitimately differ in casing (`RFC8785` vs
+    // `rfc8785`) without changing the canonicalization algorithm.
+    if !signer_binding
         .signature_profile()
         .canonicalization()
         .as_str()
-        != canonical_profile.discovery_name()
+        .eq_ignore_ascii_case(canonical_profile.discovery_name())
     {
         return Err(TrustGrantError::SignatureProfileMismatch);
     }
@@ -107,7 +119,7 @@ pub(crate) fn ensure_verified_grant_consistent(
         canonical_profile,
     )?;
     ensure_revocation_state_matches_document(verified_grant.metadata(), &validated_document)?;
-    ensure_revocation_state_is_acceptable(verified_grant.metadata())?;
+    ensure_revocation_state_is_acceptable(verified_grant.metadata(), &validated_document)?;
 
     Ok(())
 }
@@ -132,10 +144,26 @@ pub(crate) fn ensure_revocation_state_matches_document(
 
 pub(crate) fn ensure_revocation_state_is_acceptable(
     metadata: &VerificationMetadata,
+    validated_document: &ValidatedTrustGrantDocument,
 ) -> Result<(), TrustGrantError> {
     let Some(record) = metadata.revocation().checked_record() else {
         return Ok(());
     };
+
+    // A revocation record checked strictly after verification time is dated in
+    // the future relative to the verification — an attacker-controlled future
+    // `checked_at` would otherwise always look "fresh". Treat it as stale and
+    // invalid rather than honoring it.
+    if record.checked_at() > metadata.verified_at() {
+        return Err(TrustGrantError::StaleRevocationRecord);
+    }
+
+    // A revocation record that predates the grant's issuance is incoherent:
+    // revocation status cannot have been observed before the grant existed.
+    // Reject it as stale evidence.
+    if record.checked_at() < validated_document.issued_at() {
+        return Err(TrustGrantError::StaleRevocationRecord);
+    }
 
     if !record.is_fresh_at(metadata.verified_at()) {
         return Err(TrustGrantError::StaleRevocationRecord);
@@ -260,8 +288,8 @@ mod tests {
             "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
             "capabilities":{"recognize":true,"mint":true},
             "default_audience_scope":[
-                {"authority_id":"https://audience1.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null},
-                {"authority_id":"https://audience2.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://specific.example.com"],"expressions":null}],"deny":null},"principal_scope":null}
+                {"authority_id":"https://audience1.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}},
+                {"authority_id":"https://audience2.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://specific.example.com"],"expressions":null}],"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}
             ],
             "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":[{"kind":"namespace","all":false,"values":["banned"],"expressions":null}],"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":100,"max_per_user":5},"audience_scope":null},"operations":{"allow":["recognize","mint"],"deny":null}}}},
             "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-12-31T23:59:59Z"}},
@@ -367,7 +395,7 @@ mod tests {
             "key_id":"signing-key-42",
             "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://a.example.com","https://b.example.com"],"expressions":null},{"kind":"namespace","all":true,"values":null,"expressions":null}],"deny":[{"kind":"authority","all":false,"values":["https://blocked.example.com"],"expressions":null}]},
             "capabilities":{"recognize":true,"mint":true},
-            "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://aud-target.example.com"],"expressions":null}],"deny":null},"principal_scope":null}],
+            "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://aud-target.example.com"],"expressions":null}],"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
             "resource_scope":{"types":{"credential":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["issued"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":true},"constraints":{"minting":{"max_total":1000,"max_per_user":10},"audience_scope":null},"operations":{"allow":["recognize","mint"],"deny":["revoke"]}},"badge":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
             "global_constraints":{"time":{"not_before":"2026-01-01T00:00:00Z","not_after":"2026-12-31T23:59:59Z"}},
             "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/v1/revoke","post_revocation_effect":"block_all"},
@@ -802,7 +830,7 @@ mod tests {
         let key_record = AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-root-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap_or_else(|| panic!("valid timestamp")),
@@ -874,7 +902,7 @@ mod tests {
         let key_record = AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-root-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap_or_else(|| panic!("valid timestamp")),
@@ -903,6 +931,83 @@ mod tests {
     }
 
     #[test]
+    fn metadata_rejects_signature_profile_format_mismatch() {
+        let doc = parse_validated(MATCHING_DOC_JSON);
+        let authority = AuthorityId::new("https://issuer.example.com")
+            .unwrap_or_else(|error| panic!("authority id should be valid: {error}"));
+        let key_record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|e| panic!("authority key record should be valid: {e}"));
+        // Canonicalization matches, but the format does not correspond to the
+        // resolved ed25519 algorithm — the profile must fail closed.
+        let wrong_format_profile = SignatureProfile::new("plain-ed25519", "RFC8785")
+            .unwrap_or_else(|e| panic!("signature profile should be valid: {e}"));
+        let binding = ResolvedSignerBinding::new(authority, key_record, wrong_format_profile, None);
+
+        let metadata = VerificationMetadata::new(
+            test_verified_at(),
+            VerificationPosture::Online,
+            binding,
+            matching_ownership(),
+            VerifiedRevocationState::NonRevocable,
+        );
+
+        let result =
+            ensure_metadata_matches_document(&metadata, &doc, CanonicalizationProfile::Rfc8785);
+
+        assert_eq!(result, Err(TrustGrantError::SignatureProfileMismatch));
+    }
+
+    #[test]
+    fn metadata_accepts_canonicalization_name_in_different_case() {
+        let doc = parse_validated(MATCHING_DOC_JSON);
+        let authority = AuthorityId::new("https://issuer.example.com")
+            .unwrap_or_else(|error| panic!("authority id should be valid: {error}"));
+        let key_record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|e| panic!("authority key record should be valid: {e}"));
+        // Lower-case canonicalization name is equivalent to "RFC8785".
+        let lowercase_profile = SignatureProfile::new("jcs+ed25519", "rfc8785")
+            .unwrap_or_else(|e| panic!("signature profile should be valid: {e}"));
+        let binding = ResolvedSignerBinding::new(authority, key_record, lowercase_profile, None);
+
+        let metadata = VerificationMetadata::new(
+            test_verified_at(),
+            VerificationPosture::Online,
+            binding,
+            matching_ownership(),
+            VerifiedRevocationState::NonRevocable,
+        );
+
+        let result =
+            ensure_metadata_matches_document(&metadata, &doc, CanonicalizationProfile::Rfc8785);
+
+        assert!(
+            result.is_ok(),
+            "case-insensitive canonicalization match should succeed: {:?}",
+            result.err()
+        );
+    }
+
+    #[test]
     fn metadata_rejects_inactive_signer_key() {
         let doc = parse_validated(MATCHING_DOC_JSON);
         let authority = AuthorityId::new("https://issuer.example.com")
@@ -911,7 +1016,7 @@ mod tests {
         let expired_key = AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-root-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap_or_else(|| panic!("valid timestamp")),
@@ -946,7 +1051,7 @@ mod tests {
         let key_record = AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-root-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap_or_else(|| panic!("valid timestamp")),

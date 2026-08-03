@@ -6,9 +6,9 @@ use compact_str::CompactString;
 use itoa::Buffer as ItoaBuffer;
 
 use trustgrant_document::raw::{
-    PostRevocationEffect, RawAudienceEntry, RawCapabilities, RawGlobalConstraints,
-    RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType,
-    RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
+    InteroperabilityProfile, PostRevocationEffect, RawAudienceEntry, RawCapabilities,
+    RawGlobalConstraints, RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope,
+    RawResourceType, RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
     RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
 };
 use trustgrant_domain::{CanonicalizationProfile, Utf16Key};
@@ -84,6 +84,12 @@ fn write_trustgrant_document(
     )?;
     write_bytes(writer, b",")?;
     write_json_string_field(writer, "grant_series_id", &raw_document.grant_series_id)?;
+    write_bytes(writer, b",")?;
+    write_interoperability_profile_field(
+        writer,
+        "interoperability_profile",
+        raw_document.interoperability_profile.as_ref(),
+    )?;
     write_bytes(writer, b",")?;
     write_datetime_field(writer, "issued_at", raw_document.issued_at)?;
     write_bytes(writer, b",")?;
@@ -421,6 +427,25 @@ fn write_revocation_field(
     write_bytes(writer, b"}")
 }
 
+fn write_interoperability_profile_field(
+    writer: &mut Vec<u8>,
+    field_name: &str,
+    profile: Option<&InteroperabilityProfile>,
+) -> Result<(), TrustGrantError> {
+    write_field_name(writer, field_name)?;
+
+    let Some(profile) = profile else {
+        return write_null(writer);
+    };
+
+    // JCS order: "name" before "version"
+    write_bytes(writer, b"{")?;
+    write_json_string_field(writer, "name", profile.name())?;
+    write_bytes(writer, b",")?;
+    write_u64_field(writer, "version", profile.version())?;
+    write_bytes(writer, b"}")
+}
+
 fn write_principal_field(
     writer: &mut Vec<u8>,
     field_name: &str,
@@ -610,10 +635,10 @@ mod tests {
 
     use super::{CanonicalizationProfile, canonicalize_trustgrant};
     use trustgrant_document::raw::{
-        RawAudienceEntry, RawCapabilities, RawGlobalConstraints, RawMintingConstraints,
-        RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType, RawRevocation,
-        RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow, RawTrustGrantDocument,
-        RawTypeCapabilities, RawTypeConstraints,
+        InteroperabilityProfile, RawAudienceEntry, RawCapabilities, RawGlobalConstraints,
+        RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType,
+        RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
+        RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
     };
     use trustgrant_domain::Utf16Key;
 
@@ -655,6 +680,15 @@ mod tests {
         };
 
         object.remove("signature");
+
+        // The v0 canonical form always carries `interoperability_profile`
+        // (null when the grant does not declare one). serde skips the field
+        // when it is `None`, so restore it in the oracle to match the wire
+        // canonicalization contract.
+        if !object.contains_key("interoperability_profile") {
+            object.insert("interoperability_profile".to_owned(), Value::Null);
+        }
+
         serde_jcs::to_vec(&Value::Object(object.clone()))
             .map_err(|_error| trustgrant_error::TrustGrantError::CanonicalizationFailure)
     }
@@ -869,10 +903,63 @@ mod tests {
                 .with_timezone(&Utc),
             signature: "base64-signature".into(),
             issuer_principal: Some(RawPrincipal::new("service", "issuer-worker")),
-            interoperability_profile: None,
+            interoperability_profile: Some(InteroperabilityProfile::new("shared_inventory_v1", 3)),
         };
 
         assert_matches_oracle(&raw_document);
+    }
+
+    /// The canonicalizer must include `interoperability_profile` in the signed
+    /// payload, in JCS-sorted position between `grant_series_id` and
+    /// `issued_at`. Omitting it (the pre-fix behavior) allowed an attacker to
+    /// add, rewrite, or remove the profile without invalidating a signature.
+    #[test]
+    fn canonicalization_includes_interoperability_profile() {
+        let mut with_profile = parse_document("sig-a");
+        with_profile.interoperability_profile =
+            Some(InteroperabilityProfile::new("shared_inventory_v1", 3));
+
+        let mut without_profile = parse_document("sig-b");
+        without_profile.interoperability_profile = None;
+
+        let bytes_with = canonicalize_trustgrant(&with_profile, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+        let bytes_without =
+            canonicalize_trustgrant(&without_profile, CanonicalizationProfile::Rfc8785)
+                .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+
+        assert_ne!(
+            bytes_with, bytes_without,
+            "documents differing only in interoperability_profile must canonicalize differently"
+        );
+
+        let serialized = std::str::from_utf8(bytes_with.as_slice())
+            .unwrap_or_else(|error| panic!("canonical bytes should be valid UTF-8 JSON: {error}"));
+        assert!(
+            serialized.contains(
+                "\"interoperability_profile\":{\"name\":\"shared_inventory_v1\",\"version\":3}"
+            ),
+            "profile must be emitted in canonical position, got: {serialized}"
+        );
+
+        assert_matches_oracle(&with_profile);
+        assert_matches_oracle(&without_profile);
+    }
+
+    /// A `None` profile must still be emitted as an explicit `null` so the
+    /// canonical form is position-stable across grants.
+    #[test]
+    fn canonicalization_emits_null_profile_for_absent_profile() {
+        let raw_document = parse_document("sig-a");
+        let bytes = canonicalize_trustgrant(&raw_document, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+        let serialized = std::str::from_utf8(bytes.as_slice())
+            .unwrap_or_else(|error| panic!("canonical bytes should be valid UTF-8 JSON: {error}"));
+
+        assert!(
+            serialized.contains("\"interoperability_profile\":null"),
+            "absent profile must canonicalize to explicit null, got: {serialized}"
+        );
     }
 
     // ── Lines 578-584: write_json_string escape characters ──────────────

@@ -71,11 +71,7 @@ impl AuthorityId {
             return Err(TrustGrantError::InvalidAuthorityIdCharacter(character));
         }
 
-        let lowercased = trimmed.to_lowercase();
-
-        ensure_string_limit("authority_id", &lowercased, MAX_AUTHORITY_ID_BYTES)?;
-
-        let scheme_end = lowercased
+        let scheme_end = trimmed
             .find(':')
             .ok_or(TrustGrantError::InvalidAuthorityIdMissingScheme)?;
 
@@ -83,7 +79,7 @@ impl AuthorityId {
             return Err(TrustGrantError::InvalidAuthorityIdMissingScheme);
         }
 
-        let scheme_name = &lowercased[..scheme_end];
+        let scheme_name = &trimmed[..scheme_end];
         let scheme = if scheme_name.eq_ignore_ascii_case("https") {
             AuthorityScheme::Https
         } else if scheme_name.eq_ignore_ascii_case("did") {
@@ -94,9 +90,46 @@ impl AuthorityId {
             AuthorityScheme::Other
         };
 
+        let scheme_lower = scheme_name.to_lowercase();
+        // The authority part begins right after the scheme separator.
+        let rest = &trimmed[scheme_end.saturating_add(1)..];
+
+        // The authority part after the scheme separator must be non-empty;
+        // scheme-only identifiers such as "https:" are rejected.
+        if rest.is_empty() {
+            return Err(TrustGrantError::InvalidAuthorityIdMissingScheme);
+        }
+
+        // Case normalization is restricted: the scheme prefix is always
+        // lowercased, and for hierarchical http(s) authorities the host part
+        // is lowercased too. Method-specific parts after the first ':' (did:,
+        // chain:, custom schemes) stay case-sensitive.
+        let normalized = if scheme_lower == "https" || scheme_lower == "http" {
+            if let Some(authority) = rest.strip_prefix("//") {
+                let host_end = authority.find(['/', '?', '#']).unwrap_or(authority.len());
+                let host = &authority[..host_end];
+                if host.is_empty() {
+                    return Err(TrustGrantError::InvalidAuthorityIdMissingScheme);
+                }
+                format!(
+                    "{scheme_lower}://{}{}",
+                    host.to_lowercase(),
+                    &authority[host_end..]
+                )
+            } else {
+                // Non-canonical hierarchical form without "//": keep the
+                // remainder untouched.
+                format!("{scheme_lower}:{rest}")
+            }
+        } else {
+            format!("{scheme_lower}:{rest}")
+        };
+
+        ensure_string_limit("authority_id", &normalized, MAX_AUTHORITY_ID_BYTES)?;
+
         Ok(Self {
-            value: lowercased,
-            scheme_end,
+            value: normalized,
+            scheme_end: scheme_lower.len(),
             scheme,
         })
     }
@@ -198,6 +231,58 @@ mod tests {
     #[test]
     fn authority_id_rejects_missing_scheme() {
         assert!(AuthorityId::new("authority-example").is_err());
+    }
+
+    #[test]
+    fn authority_id_rejects_scheme_only_values() {
+        // A scheme with no authority part after the separator is rejected.
+        assert!(AuthorityId::new("https:").is_err());
+        assert!(AuthorityId::new("did:").is_err());
+        assert!(AuthorityId::new("chain:").is_err());
+        // An https authority with an empty host is also rejected.
+        assert!(AuthorityId::new("https://").is_err());
+    }
+
+    #[test]
+    fn authority_id_lowercases_only_scheme_and_https_host() {
+        // The scheme prefix is lowercased.
+        let did_id = AuthorityId::new("DiD:example:issuer")
+            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
+        assert_eq!(did_id.as_str(), "did:example:issuer");
+
+        // The https host is lowercased.
+        let https_id = AuthorityId::new("HTTPS://AUDIENCE.Example.com/Path/Part")
+            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+        assert_eq!(https_id.as_str(), "https://audience.example.com/Path/Part");
+    }
+
+    #[test]
+    fn authority_id_keeps_method_specific_part_case_sensitive() {
+        // Method-specific parts after the first ':' stay case-sensitive.
+        let did_upper = AuthorityId::new("did:example:VipUser")
+            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
+        let did_lower = AuthorityId::new("did:example:vipuser")
+            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
+        assert_ne!(
+            did_upper, did_lower,
+            "did method-specific parts must not be case-folded"
+        );
+
+        let chain_upper = AuthorityId::new("chain:ethereum:0xAbCd")
+            .unwrap_or_else(|e| panic!("chain authority should be valid: {e}"));
+        let chain_lower = AuthorityId::new("chain:ethereum:0xabcd")
+            .unwrap_or_else(|e| panic!("chain authority should be valid: {e}"));
+        assert_ne!(
+            chain_upper, chain_lower,
+            "chain method-specific parts must not be case-folded"
+        );
+
+        // The https host remains case-insensitive for equality.
+        let lower = AuthorityId::new("https://host.example.com")
+            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+        let upper = AuthorityId::new("HTTPS://HOST.EXAMPLE.COM")
+            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+        assert_eq!(lower, upper);
     }
 
     #[test]

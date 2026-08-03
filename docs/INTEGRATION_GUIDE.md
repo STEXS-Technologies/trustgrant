@@ -136,6 +136,87 @@ What this gives the issuer:
 - revision `1`
 - a typed draft that can become canonical signable bytes
 
+### 2.1 Builder Presets
+
+For common issuance shapes, use the preset constructors on `TrustGrantDraft`.
+Each preset builds a fully validated draft and fails on invalid authority IDs
+or invalid resource scope configuration.
+
+```rust
+use trustgrant::TrustGrantDraft;
+
+// Recognize-only access to the "item" resource type.
+let recognize = TrustGrantDraft::recognize_only(
+    "https://issuer.example.com",
+    "item",
+    "root-key-1",
+)?;
+
+// Mint access to "item" with a cap of 10 total mints.
+let mint = TrustGrantDraft::mint_with_constraints(
+    "https://issuer.example.com",
+    "item",
+    "root-key-1",
+    |constraints| constraints.max_total(10),
+)?;
+```
+
+The `key_id` argument must match a key record in the issuer's authority
+discovery document; preset-built grants would otherwise be unverifiable
+against real discovery material.
+
+Note: preset grants apply to ALL target authorities. To scope them, either use
+the expressive builder's `.target_scope(...)` (see §2.2) or call
+`draft.with_target_scope(scope)` on the returned draft.
+
+### 2.2 Expressive Builder
+
+When a preset does not fit, start from `TrustGrantDraft::builder`. The builder
+defaults `key_id` to a freshly generated prefixed UUID (`key_<uuid>`), so every
+draft gets a unique signing key id — issuers can override it via `.key_id(...)`
+to match their discovery document's key record. Other defaults: `issued_at`
+`Utc::now()`, an all-scope `target_scope`, and recognize-only top-level
+capabilities. Authority validation happens in `build()`.
+
+```rust
+use chrono::Utc;
+use trustgrant::TrustGrantDraft;
+
+let draft = TrustGrantDraft::builder("https://issuer.example.com")
+    .key_id("root-key-1")
+    .resource("item", |resource| {
+        resource
+            .capabilities(|capabilities| capabilities.recognize(true).mint(true))
+            .constraints(|constraints| constraints.max_total(100).max_per_user(5))
+            .operations(|operations| operations.allow(["recognize", "create"]))
+    })
+    .audience(|audience| {
+        audience
+            .authority("https://audience.example.com")
+            .principal(|principal| principal.actor(["player-123"]))
+    })
+    .valid_from("2026-04-08T12:00:00Z")
+    .expires_at("2026-12-31T23:59:59Z")
+    .issuer_principal(|principal| principal.service("issuer-worker"))
+    .issued_at(Utc::now())
+    .build()?;
+```
+
+The `.key_id(...)` pins the signing key id so the example can verify against a
+discovery document that records `root-key-1`; without it the builder generates
+a random key that could never match.
+
+Each `.resource(...)` call configures one resource type (capabilities,
+minting constraints, operation allow/deny lists, and optional resource
+selectors). Audience entries must declare a principal scope. `build()`
+validates the assembled draft end-to-end (scope shapes, selector rules,
+duplicate selectors/audience authorities/operation names within a list,
+string limits, and operation allow/deny overlap) before returning it, so a
+successful build is guaranteed to produce a document that passes validation
+once signed. That guarantee applies to the document as assembled by the
+builder; any subsequent post-build `with_*` mutations are the caller's
+responsibility.
+
 * * *
 
 ## 3. Canonicalize And Sign

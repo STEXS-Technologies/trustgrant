@@ -29,7 +29,7 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -51,7 +51,7 @@ const AUTHORITY_ID_TARGET_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -73,7 +73,7 @@ const MIXED_CASE_PRINCIPAL_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -95,7 +95,7 @@ const CUSTOM_OPERATION_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -107,7 +107,8 @@ impl SignatureVerifier for FakeSignatureVerifier {
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature() == "base64-signature"
+        if request.signature()
+            == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
             && request.key_id().as_str() == "root-key-1"
             && !request.canonical_bytes().is_empty()
         {
@@ -173,7 +174,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -236,7 +237,7 @@ fn custom_operation_request(
 
     request.insert_audience_principal_selector("actor", actor)?;
 
-    Ok(request)
+    Ok(request.verify_selectors())
 }
 
 fn fixed_timestamp(

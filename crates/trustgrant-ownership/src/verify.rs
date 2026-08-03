@@ -211,6 +211,15 @@ impl OwnershipTransitionVerifier {
             context.verified_at(),
         )?;
 
+        // The successor's acceptance must precede the transition's effective
+        // time — a transition cannot take effect before the successor accepted
+        // it — and must not be in the future relative to verification.
+        if validated_document.successor_acceptance().accepted_at()
+            > validated_document.effective_at()
+        {
+            return Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime);
+        }
+
         if validated_document.successor_acceptance().accepted_at() > context.verified_at() {
             return Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime);
         }
@@ -268,11 +277,20 @@ fn ensure_transition_signer_binding(
         return Err(TrustGrantError::KeyIdMismatch);
     }
 
-    if signer_binding
+    // The transition signature format is derived from the key's algorithm
+    // ("jcs+{algorithm}"). Fail closed when the resolved profile does not
+    // match it.
+    let expected_format = format!("jcs+{}", signer_binding.key_record().algorithm().as_str());
+    if signer_binding.signature_profile().format().as_str() != expected_format {
+        return Err(TrustGrantError::SignatureProfileMismatch);
+    }
+
+    // Canonicalization names are compared case-insensitively.
+    if !signer_binding
         .signature_profile()
         .canonicalization()
         .as_str()
-        != canonical_profile.discovery_name()
+        .eq_ignore_ascii_case(canonical_profile.discovery_name())
     {
         return Err(TrustGrantError::SignatureProfileMismatch);
     }
@@ -343,7 +361,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 key_id.as_str().to_owned(),
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )?;
@@ -390,6 +408,71 @@ mod tests {
         assert_eq!(
             result.map(|_value| ()),
             Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime)
+        );
+    }
+
+    #[test]
+    fn transition_verifier_rejects_acceptance_after_effective_at() {
+        // accepted_at (12:15) is after effective_at (12:00) but still before
+        // verified_at (12:30): the acceptance-after-effective ordering must be
+        // rejected.
+        let verifier = OwnershipTransitionVerifier::new();
+        let result = verifier.verify_json_str(
+            LATE_ACCEPTANCE_JSON,
+            &FakeSignatureVerifier,
+            &FakeDiscoverySource,
+            VerificationContext::new(
+                fixed_timestamp(2026, 4, 7, 12, 30, 0),
+                VerificationPosture::Online,
+            ),
+        );
+
+        assert_eq!(
+            result.map(|_value| ()),
+            Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime)
+        );
+    }
+
+    #[test]
+    fn transition_verifier_rejects_signature_format_not_derived_from_algorithm() {
+        let verifier = OwnershipTransitionVerifier::new();
+        let result = verifier.verify_json_str(
+            VALID_TRANSITION_JSON,
+            &FakeSignatureVerifier,
+            &WrongFormatDiscoverySource,
+            VerificationContext::new(
+                fixed_timestamp(2026, 4, 7, 12, 30, 0),
+                VerificationPosture::Online,
+            ),
+        );
+
+        assert_eq!(
+            result.map(|_value| ()),
+            Err(TrustGrantError::SignatureProfileMismatch)
+        );
+    }
+
+    #[test]
+    fn transition_verifier_accepts_case_insensitive_canonicalization_name() {
+        let verifier = OwnershipTransitionVerifier::new();
+        let result = verifier.verify_json_str(
+            VALID_TRANSITION_JSON,
+            &FakeSignatureVerifier,
+            &LowerCaseCanonicalizationDiscoverySource,
+            VerificationContext::new(
+                fixed_timestamp(2026, 4, 7, 12, 30, 0),
+                VerificationPosture::Online,
+            ),
+        );
+
+        // The canonicalization name is compared case-insensitively, but the
+        // fake signature verifier itself requires the exact "RFC8785"
+        // spelling, so the request must still carry the exact profile. We only
+        // assert here that the binding check itself does not reject the
+        // lowercase name before signature verification runs.
+        assert_eq!(
+            result.map(|_value| ()),
+            Err(TrustGrantError::OwnershipTransitionPredecessorSignatureFailed)
         );
     }
 
@@ -545,7 +628,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 key_id.as_str().to_owned(),
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )?;
@@ -573,7 +656,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 "wrong-key-id",
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )?;
@@ -601,7 +684,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 key_id.as_str().to_owned(),
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )?;
@@ -629,7 +712,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 key_id.as_str().to_owned(),
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2020, 1, 1, 0, 0, 0),
                 fixed_timestamp(2021, 1, 1, 0, 0, 0),
             )?;
@@ -657,7 +740,7 @@ mod tests {
             let key_record = AuthorityKeyRecord::new(
                 key_id.as_str().to_owned(),
                 "ed25519",
-                "public-key-material",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )?;
@@ -668,6 +751,67 @@ mod tests {
                 key_record,
                 signature_profile,
                 Some(delegated),
+            ))
+        }
+    }
+
+    /// Resolves a signer whose signature format is not derived from the key
+    /// algorithm (`jcs+{algorithm}`), triggering [`TrustGrantError::SignatureProfileMismatch`].
+    #[derive(Debug, Default)]
+    struct WrongFormatDiscoverySource;
+
+    impl AuthorityDiscoverySource for WrongFormatDiscoverySource {
+        fn resolve_signer_binding(
+            &self,
+            issuer_authority: &trustgrant_domain::AuthorityId,
+            key_id: &KeyId,
+            _issuer_principal: Option<&ValidatedPrincipal>,
+            _context: VerificationContext,
+        ) -> Result<ResolvedSignerBinding, TrustGrantError> {
+            let key_record = AuthorityKeyRecord::new(
+                key_id.as_str().to_owned(),
+                "ed25519",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                fixed_timestamp(2026, 1, 1, 0, 0, 0),
+                fixed_timestamp(2027, 1, 1, 0, 0, 0),
+            )?;
+            // "jcs+ecdsa" does not match the key algorithm "ed25519".
+            let signature_profile = SignatureProfile::new("jcs+ecdsa", "RFC8785")?;
+            Ok(ResolvedSignerBinding::new(
+                issuer_authority.clone(),
+                key_record,
+                signature_profile,
+                None,
+            ))
+        }
+    }
+
+    /// Resolves a signer whose canonicalization name is spelled with a
+    /// different case; the binding check must accept it case-insensitively.
+    #[derive(Debug, Default)]
+    struct LowerCaseCanonicalizationDiscoverySource;
+
+    impl AuthorityDiscoverySource for LowerCaseCanonicalizationDiscoverySource {
+        fn resolve_signer_binding(
+            &self,
+            issuer_authority: &trustgrant_domain::AuthorityId,
+            key_id: &KeyId,
+            _issuer_principal: Option<&ValidatedPrincipal>,
+            _context: VerificationContext,
+        ) -> Result<ResolvedSignerBinding, TrustGrantError> {
+            let key_record = AuthorityKeyRecord::new(
+                key_id.as_str().to_owned(),
+                "ed25519",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                fixed_timestamp(2026, 1, 1, 0, 0, 0),
+                fixed_timestamp(2027, 1, 1, 0, 0, 0),
+            )?;
+            let signature_profile = SignatureProfile::new("jcs+ed25519", "rfc8785")?;
+            Ok(ResolvedSignerBinding::new(
+                issuer_authority.clone(),
+                key_record,
+                signature_profile,
+                None,
             ))
         }
     }
@@ -718,6 +862,22 @@ mod tests {
       "effective_at":"2026-04-07T12:00:00Z",
       "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
       "successor_acceptance":{"accepted_at":"2026-04-07T13:30:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+    }"#;
+
+    const LATE_ACCEPTANCE_JSON: &str = r#"{
+      "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+      "version":0,
+      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+      "revision":1,
+      "supersedes_transition_id":null,
+      "origin_authority":"https://origin.example.com",
+      "from_authority":"https://origin.example.com",
+      "to_authority":"https://successor.example.com",
+      "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}},
+      "global_constraints":null,
+      "effective_at":"2026-04-07T12:00:00Z",
+      "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
+      "successor_acceptance":{"accepted_at":"2026-04-07T12:15:00Z","key_id":"successor-key-1","signature":"successor-signature"}
     }"#;
 
     fn fixed_timestamp(

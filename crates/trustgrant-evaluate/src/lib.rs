@@ -12,7 +12,8 @@ pub use decision::{EvaluationDecision, EvaluationDenyReason, EvaluationOutcome};
 pub use engine::EvaluationEngine;
 pub use execution::{
     AtomicExecutionResult, AtomicInventoryExecutor, InMemoryAtomicInventoryExecutor,
-    InMemoryExecutionError, InMemoryExecutionTransaction, MutationAuthorization, MutationRequest,
+    InMemoryExecutionError, InMemoryExecutionTransaction, MAX_AUDIT_LOG_LENGTH,
+    MutationAuthorization, MutationRequest,
 };
 pub use request::{
     EvaluationRequest, IntentId, MintContext, RequestedCapability, RequestedOperation,

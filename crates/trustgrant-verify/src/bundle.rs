@@ -517,7 +517,7 @@ mod tests {
         let first = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-a","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -526,7 +526,7 @@ mod tests {
         let second = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-b","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -556,7 +556,7 @@ mod tests {
             let document = parse_authority_discovery_document(&format!(
                 r#"{{
                   "authority_id":"https://issuer-{index}.example.com",
-                  "keys":[{{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}}],
+                  "keys":[{{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}}],
                   "signature_profile":{{"format":"jcs+ed25519","canonicalization":"RFC8785"}},
                   "issued_at":"2026-04-07T12:00:00Z"
                 }}"#
@@ -570,7 +570,7 @@ mod tests {
         let overflow = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://overflow.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -597,7 +597,7 @@ mod tests {
                 r#"{{
                   "authority_id":"https://issuer.example.com",
                   "principal":{{"kind":"service","id":"worker-{index}"}},
-                  "keys":[{{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}}]
+                  "keys":[{{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}}]
                 }}"#
             ))
             .unwrap_or_else(|error| panic!("delegated principal should parse: {error}"));
@@ -610,7 +610,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"overflow"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("overflow delegated principal should parse: {error}"));
@@ -632,7 +632,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"issuer-worker"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-a","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("first delegated document should parse: {error}"));
@@ -640,7 +640,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"issuer-worker"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-b","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("second delegated document should parse: {error}"));
@@ -979,7 +979,7 @@ mod tests {
         {
           "key_id":"root-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-root-public-key",
+          "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z"
         }
@@ -1001,7 +1001,7 @@ mod tests {
         {
           "key_id":"root-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-root-public-key",
+          "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z"
         }
@@ -1020,7 +1020,7 @@ mod tests {
         {
           "key_id":"project-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-delegated-public-key",
+          "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z",
           "revoked":false
@@ -1106,7 +1106,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),
@@ -1314,7 +1314,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),
@@ -1350,7 +1350,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),

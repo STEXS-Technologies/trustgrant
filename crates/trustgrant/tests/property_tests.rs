@@ -34,7 +34,8 @@ use trustgrant::{
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;
 
-const SIGNATURE: &str = "test-signature-1";
+const SIGNATURE: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 impl SignatureVerifier for FakeSignatureVerifier {
     fn verify_signature(
@@ -85,7 +86,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -184,10 +185,7 @@ fn build_draft() -> TrustGrantDraft {
                     )])),
                 )]),
             ),
-            Some(RawOperationScope::new(
-                Some(vec!["recognize".into()]),
-                None,
-            )),
+            Some(RawOperationScope::new(Some(vec!["recognize".into()]), None)),
         ),
     );
     let resource_scope = RawResourceScope::new(types);
@@ -492,7 +490,7 @@ fn make_grant_json(overrides: &[(&str, serde_json::Value)]) -> String {
             "deny": null
         },
         "capabilities": { "recognize": true, "mint": false },
-        "default_audience_scope": [{"authority_id": "https://audience.example.com", "scope": {"all": true, "allow": null, "deny": null}, "principal_scope": null}],
+        "default_audience_scope": [{"authority_id": "https://audience.example.com", "scope": {"all": true, "allow": null, "deny": null}, "principal_scope": {"all": true, "allow": null, "deny": null}}],
         "resource_scope": {
             "types": {
                 "item": {
@@ -539,7 +537,7 @@ fn make_metadata() -> VerificationMetadata {
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 ts("2026-01-01T00:00:00Z"),
                 ts("2027-01-01T00:00:00Z"),
             )

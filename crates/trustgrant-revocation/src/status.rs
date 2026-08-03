@@ -75,6 +75,16 @@ pub struct RevocationRecord {
 impl RevocationRecord {
     /// Creates one revocation record with explicit freshness bounds.
     ///
+    /// # Invariants
+    ///
+    /// - `checked_at` must not be after `fresh_until` (the freshness window is
+    ///   not inverted).
+    /// - The verification pipeline additionally rejects records whose
+    ///   `checked_at` is after the verification timestamp (future-dated
+    ///   evidence) or before the grant's `issued_at` (evidence that predates
+    ///   the grant). Those bounds are enforced at verification time because the
+    ///   record itself cannot know the grant or the verification instant.
+    ///
     /// # Errors
     ///
     /// Returns [`TrustGrantError`] when the freshness window is inverted.

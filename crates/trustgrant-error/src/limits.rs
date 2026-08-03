@@ -37,6 +37,7 @@ pub const MAX_CANONICALIZATION_NAME_BYTES: usize = 64;
 pub const MAX_SELECTOR_VALUE_BYTES: usize = 256;
 pub const MAX_SELECTOR_EXPRESSION_BYTES: usize = 512;
 pub const MAX_REQUEST_SELECTOR_VALUE_BYTES: usize = 256;
+pub const MAX_INTEROPERABILITY_PROFILE_NAME_BYTES: usize = 128;
 
 /// Validates that a JSON document does not exceed the maximum allowed size.
 ///

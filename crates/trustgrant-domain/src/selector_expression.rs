@@ -182,6 +182,11 @@ fn parse_quoted_argument(value: &str) -> Result<String, TrustGrantError> {
                 't' => '\t',
                 _ => return Err(TrustGrantError::InvalidSelectorExpressionSyntax),
             };
+            // Escapes such as \n \r \t decode to actual control characters
+            // that must be rejected just like their literal counterparts.
+            if unescaped.is_control() {
+                return Err(TrustGrantError::InvalidSelectorExpressionSyntax);
+            }
             parsed.push(unescaped);
             continue;
         }
@@ -310,9 +315,11 @@ mod tests {
 
     #[test]
     fn selector_expression_display_escapes_special_chars() {
-        let expression = SelectorExpression::parse(r#"contains("a\\b\"c\n")"#)
+        // Backslash and quote escapes remain valid and round-trip through
+        // Display.
+        let expression = SelectorExpression::parse(r#"contains("a\\b\"c")"#)
             .unwrap_or_else(|error| panic!("expression should parse: {error}"));
-        assert_eq!(format!("{expression}"), r#"contains("a\\b\"c\n")"#);
+        assert_eq!(format!("{expression}"), r#"contains("a\\b\"c")"#);
     }
 
     // ── Lines 32-33: Display for EndsWith and Contains predicates ───────
@@ -334,10 +341,14 @@ mod tests {
     // ── Lines 110-111: Display for \r and \t escapes ───────────────────
 
     #[test]
-    fn selector_expression_display_escapes_cr_and_tab() {
-        let expression = SelectorExpression::parse("contains(\"a\\rb\\tc\")")
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
-        assert_eq!(format!("{expression}"), "contains(\"a\\rb\\tc\")");
+    fn selector_expression_rejects_escaped_cr_and_tab() {
+        // \r and \t escapes decode to control characters, which parsing
+        // rejects; the Display escape paths for them are unreachable from
+        // parsed expressions.
+        assert_eq!(
+            SelectorExpression::parse("contains(\"a\\rb\\tc\")"),
+            Err(TrustGrantError::InvalidSelectorExpressionSyntax)
+        );
     }
 
     // ── Line 32: Display for StartsWith ─────────────────────────────────
@@ -400,5 +411,22 @@ mod tests {
             result,
             Err(TrustGrantError::InvalidSelectorExpressionSyntax)
         );
+    }
+
+    #[test]
+    fn selector_expression_rejects_control_characters_via_escapes() {
+        // Escapes decode to actual control characters and must be rejected
+        // just like their literal counterparts.
+        for expression in [
+            r#"contains("a\nb")"#,
+            r#"contains("a\rb")"#,
+            r#"contains("a\tb")"#,
+        ] {
+            assert_eq!(
+                SelectorExpression::parse(expression),
+                Err(TrustGrantError::InvalidSelectorExpressionSyntax),
+                "escaped control character should be rejected: {expression}"
+            );
+        }
     }
 }

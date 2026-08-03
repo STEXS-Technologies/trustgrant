@@ -127,6 +127,12 @@ impl AsRef<str> for ResourceTypeName {
     }
 }
 
+impl std::fmt::Display for ResourceTypeName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 impl Borrow<str> for ResourceTypeName {
     fn borrow(&self) -> &str {
         self.as_str()
@@ -152,6 +158,15 @@ impl KeyId {
         Ok(Self(
             normalize_non_empty_token("key_id", &value, MAX_KEY_ID_BYTES)?.to_owned(),
         ))
+    }
+
+    /// Creates a fresh key identifier from a generated UUID.
+    ///
+    /// The identifier uses the `key_` prefix followed by a v4 UUID, matching
+    /// the protocol's prefixed-UUID id convention (`tg_`, `tgs_`).
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(format!("key_{}", uuid::Uuid::new_v4()))
     }
 
     /// Key identifier should be inspected or matched.
@@ -502,6 +517,20 @@ mod tests {
         assert!(SelectorKind::new("namespace value").is_err());
         assert!(PrincipalKind::new("service\rworker").is_err());
         assert!(PrincipalId::new("issuer worker").is_err());
+    }
+
+    #[test]
+    fn key_id_generate_produces_prefixed_uuid() {
+        let first = KeyId::generate();
+        let second = KeyId::generate();
+
+        assert!(first.as_str().starts_with("key_"));
+        assert_eq!(first.as_str().len(), "key_".len() + 36);
+        assert_ne!(first, second, "generated key ids must be unique");
+        assert!(
+            KeyId::new(first.as_str()).is_ok(),
+            "generated key id must round-trip through validation"
+        );
     }
 
     #[test]

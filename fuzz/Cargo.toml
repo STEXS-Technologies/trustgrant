@@ -114,6 +114,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "fuzz_draft_builder"
+path = "fuzz_targets/fuzz_draft_builder.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "fuzz_domain_names"
 path = "fuzz_targets/fuzz_domain_names.rs"
 test = false

@@ -201,10 +201,48 @@ pub enum TrustGrantError {
     /// range. The key's activation must precede or equal its expiration.
     #[error("key validity window must have not_before before or equal to not_after")]
     InvalidKeyValidityWindow,
+    /// A timestamp string provided to a draft builder is not a valid RFC 3339
+    /// instant.
+    #[error("timestamp `{timestamp}` is not a valid RFC 3339 instant")]
+    InvalidTimestamp { timestamp: String },
+    /// A draft builder time window declared only one endpoint: `valid_from`
+    /// without `expires_at`, or `expires_at` without `valid_from`.
+    #[error("time window must include both valid_from and expires_at")]
+    PartialTimeWindow,
+    /// A draft builder produced a grant with no resource types configured.
+    #[error("builder requires at least one resource type")]
+    BuilderRequiresResourceType,
+    /// A draft builder audience entry omitted the mandatory principal scope.
+    #[error("audience entry for authority `{authority_id}` must declare a principal scope")]
+    AudienceEntryWithoutPrincipalScope { authority_id: String },
+    /// A draft builder audience entry received a second principal scope
+    /// configuration, which would silently narrow the first one.
+    #[error("a principal scope was configured twice for the same audience entry or slot")]
+    DuplicateAudiencePrincipal,
+    /// A draft builder operation scope lists one operation in both the allow
+    /// and deny lists. The engine checks deny first, so the overlap would
+    /// silently deny the operation.
+    #[error("operation `{operation}` cannot be both allowed and denied")]
+    OverlappingOperationAllowDeny { operation: String },
+    /// A draft builder principal scope was configured before any audience
+    /// authority was declared, leaving it with no entry to attach to.
+    #[error("principal scope declared without a preceding audience authority")]
+    OrphanedAudiencePrincipal,
+    /// A draft builder principal scope configured no selectors at all.
+    #[error("principal scope must contain at least one selector")]
+    EmptyPrincipalScope,
+    /// A draft builder resource selector declared a values list that was
+    /// empty.
+    #[error("selector values must not be empty")]
+    EmptySelectorValues,
     /// A document declares revision zero. Revisions must be strictly greater than
     /// zero.
     #[error("revision must be greater than zero")]
     ZeroRevision,
+    /// Two resource type keys in the wire document normalize to the same name
+    /// and would silently merge (last-wins).
+    #[error("duplicate resource type `{resource_type}` after normalization")]
+    DuplicateResourceType { resource_type: String },
 }
 
 #[cfg(test)]
@@ -878,6 +916,98 @@ mod tests {
         );
     }
 
+    #[test]
+    fn invalid_timestamp_display() {
+        let err = TrustGrantError::InvalidTimestamp {
+            timestamp: "not-a-timestamp".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "timestamp `not-a-timestamp` is not a valid RFC 3339 instant"
+        );
+    }
+
+    #[test]
+    fn partial_time_window_display() {
+        assert_eq!(
+            TrustGrantError::PartialTimeWindow.to_string(),
+            "time window must include both valid_from and expires_at"
+        );
+    }
+
+    #[test]
+    fn builder_requires_resource_type_display() {
+        assert_eq!(
+            TrustGrantError::BuilderRequiresResourceType.to_string(),
+            "builder requires at least one resource type"
+        );
+    }
+
+    #[test]
+    fn audience_entry_without_principal_scope_display() {
+        let err = TrustGrantError::AudienceEntryWithoutPrincipalScope {
+            authority_id: "https://audience.example.com".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "audience entry for authority `https://audience.example.com` must declare a principal scope"
+        );
+    }
+
+    #[test]
+    fn duplicate_audience_principal_display() {
+        assert_eq!(
+            TrustGrantError::DuplicateAudiencePrincipal.to_string(),
+            "a principal scope was configured twice for the same audience entry or slot"
+        );
+    }
+
+    #[test]
+    fn overlapping_operation_allow_deny_display() {
+        let err = TrustGrantError::OverlappingOperationAllowDeny {
+            operation: "create".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "operation `create` cannot be both allowed and denied"
+        );
+    }
+
+    #[test]
+    fn orphaned_audience_principal_display() {
+        assert_eq!(
+            TrustGrantError::OrphanedAudiencePrincipal.to_string(),
+            "principal scope declared without a preceding audience authority"
+        );
+    }
+
+    #[test]
+    fn empty_principal_scope_display() {
+        assert_eq!(
+            TrustGrantError::EmptyPrincipalScope.to_string(),
+            "principal scope must contain at least one selector"
+        );
+    }
+
+    #[test]
+    fn empty_selector_values_display() {
+        assert_eq!(
+            TrustGrantError::EmptySelectorValues.to_string(),
+            "selector values must not be empty"
+        );
+    }
+
+    #[test]
+    fn duplicate_resource_type_display() {
+        let err = TrustGrantError::DuplicateResourceType {
+            resource_type: " item ".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "duplicate resource type ` item ` after normalization"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // Exhaustive count check – make sure every variant has a Display string
     // -----------------------------------------------------------------------
@@ -971,7 +1101,25 @@ mod tests {
             TrustGrantError::UnsupportedPersistedVerifiedGrantRecordVersion(0),
             TrustGrantError::InvalidTimeWindow,
             TrustGrantError::InvalidKeyValidityWindow,
+            TrustGrantError::InvalidTimestamp {
+                timestamp: "x".to_owned(),
+            },
+            TrustGrantError::PartialTimeWindow,
+            TrustGrantError::BuilderRequiresResourceType,
+            TrustGrantError::AudienceEntryWithoutPrincipalScope {
+                authority_id: "x".to_owned(),
+            },
+            TrustGrantError::DuplicateAudiencePrincipal,
+            TrustGrantError::OverlappingOperationAllowDeny {
+                operation: "x".to_owned(),
+            },
+            TrustGrantError::OrphanedAudiencePrincipal,
+            TrustGrantError::EmptyPrincipalScope,
+            TrustGrantError::EmptySelectorValues,
             TrustGrantError::ZeroRevision,
+            TrustGrantError::DuplicateResourceType {
+                resource_type: "x".to_owned(),
+            },
         ];
 
         for variant in &all_variants {

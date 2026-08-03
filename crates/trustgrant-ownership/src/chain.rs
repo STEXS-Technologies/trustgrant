@@ -86,6 +86,9 @@ impl OwnershipChainVerifier {
         let mut current_series_id = None;
         let mut current_revision = None;
         let mut previous_effective_at = None;
+        let mut previous_transition_scope: Option<
+            &BTreeMap<ResourceTypeName, OwnershipResourceScope>,
+        > = None;
         let mut tip = None;
 
         for transition in transitions {
@@ -145,9 +148,21 @@ impl OwnershipChainVerifier {
                 transition.resource_scope(),
             )?;
 
+            // Successive transitions must never widen the delegated scope:
+            // each transition may only transfer a subset of what the previous
+            // transition held. This keeps the ownership chain monotone
+            // non-widening.
+            if let Some(previous_transition_scope) = previous_transition_scope {
+                ensure_transition_scope_not_widened(
+                    previous_transition_scope,
+                    transition.resource_scope(),
+                )?;
+            }
+
             current_owner = transition.successor_authority().clone();
             current_revision = Some(transition.lineage().revision().get());
             previous_effective_at = Some(transition.effective_at());
+            previous_transition_scope = Some(transition.resource_scope());
             tip = Some(transition.lineage().transition_id());
         }
 
@@ -180,12 +195,42 @@ fn ensure_transition_scope_covers_document(
     Ok(())
 }
 
+/// Enforces monotone non-widening between successive transitions.
+///
+/// `next_scope` must be covered by `previous_scope`: it may not introduce
+/// resource types the previous transition did not hold, and every value it
+/// transfers must have been held by the previous transition.
+fn ensure_transition_scope_not_widened(
+    previous_scope: &BTreeMap<ResourceTypeName, OwnershipResourceScope>,
+    next_scope: &BTreeMap<ResourceTypeName, OwnershipResourceScope>,
+) -> Result<(), TrustGrantError> {
+    for (resource_type, next_resource_scope) in next_scope {
+        let Some(previous_resource_scope) = previous_scope.get(resource_type) else {
+            return Err(TrustGrantError::OwnershipTransitionScopeMismatch);
+        };
+
+        for next_selector in next_resource_scope.selectors() {
+            ensure_ownership_selector_covered(next_selector, previous_resource_scope.selectors())?;
+        }
+    }
+
+    Ok(())
+}
+
 fn ensure_resource_type_scope_covered(
     document_resource_type: &ValidatedResourceType,
     transition_resource_scope: &OwnershipResourceScope,
 ) -> Result<(), TrustGrantError> {
-    if document_resource_type.all() || !document_resource_type.deny().is_empty() {
+    // A deny-bearing resource type cannot be expressed by the ownership
+    // transition's explicit finite scope — reject it.
+    if !document_resource_type.deny().is_empty() {
         return Err(TrustGrantError::OwnershipTransitionScopeMismatch);
+    }
+
+    // An all=true resource type grants every resource of that type, so any
+    // transition scope for the type trivially satisfies coverage.
+    if document_resource_type.all() {
+        return Ok(());
     }
 
     // `allow()` is guaranteed non-empty when `all()` is false
@@ -195,6 +240,30 @@ fn ensure_resource_type_scope_covered(
     }
 
     Ok(())
+}
+
+fn ensure_ownership_selector_covered(
+    inner_selector: &OwnershipSelector,
+    outer_selectors: &[OwnershipSelector],
+) -> Result<(), TrustGrantError> {
+    // Aggregate all values from every outer selector whose kind matches the
+    // inner selector. Coverage is satisfied when every inner value appears in
+    // at least one matching outer selector.
+    let outer_values: Vec<&String> = outer_selectors
+        .iter()
+        .filter(|selector| selector.kind() == inner_selector.kind())
+        .flat_map(|selector| selector.values().iter())
+        .collect();
+
+    if inner_selector
+        .values()
+        .iter()
+        .all(|value| outer_values.contains(&value))
+    {
+        Ok(())
+    } else {
+        Err(TrustGrantError::OwnershipTransitionScopeMismatch)
+    }
 }
 
 fn ensure_selector_covered(
@@ -372,7 +441,6 @@ mod tests {
                                 audience_scope: None,
                             },
                             operations: Some(RawOperationScope {
-                                
                                 allow: Some(vec!["custom:use".into()]),
                                 deny: None,
                             }),
@@ -401,7 +469,6 @@ mod tests {
                                 audience_scope: None,
                             },
                             operations: Some(RawOperationScope {
-                                
                                 allow: Some(vec!["custom:use".into()]),
                                 deny: None,
                             }),
@@ -486,7 +553,6 @@ mod tests {
                             audience_scope: None,
                         },
                         operations: Some(RawOperationScope {
-                            
                             allow: Some(vec!["custom:use".into()]),
                             deny: None,
                         }),
@@ -828,7 +894,6 @@ mod tests {
                             audience_scope: None,
                         },
                         operations: Some(RawOperationScope {
-                            
                             allow: Some(vec!["custom:use".into()]),
                             deny: None,
                         }),
@@ -1286,8 +1351,9 @@ mod tests {
     }
 
     #[test]
-    fn ownership_chain_verifier_rejects_resource_type_with_all_true() {
-        // Document resource type has all=true, which the chain verifier rejects.
+    fn ownership_chain_verifier_accepts_resource_type_with_all_true() {
+        // An all=true resource type covers every resource of that type, so a
+        // chain transition that transfers the type satisfies coverage.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
             trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
             version: 0,
@@ -1313,7 +1379,7 @@ mod tests {
                 types: BTreeMap::from([(
                     Utf16Key::new("item"),
                     RawResourceType {
-                        all: true, // <-- all=true triggers rejection at line 161
+                        all: true,
                         allow: None,
                         deny: None,
                         capabilities: RawTypeCapabilities::new(Some(true), Some(false)),
@@ -1347,9 +1413,9 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 30, 0),
         );
 
-        assert_eq!(
-            result,
-            Err(TrustGrantError::OwnershipTransitionScopeMismatch)
+        assert!(
+            result.is_ok(),
+            "an all=true resource type must pass chain coverage: {result:?}"
         );
     }
 
@@ -1395,7 +1461,6 @@ mod tests {
                             None,
                         ),
                         operations: Some(RawOperationScope {
-                            
                             allow: Some(vec!["custom:use".into()]),
                             deny: None,
                         }),
@@ -1472,7 +1537,6 @@ mod tests {
                             None,
                         ),
                         operations: Some(RawOperationScope {
-                            
                             allow: Some(vec!["custom:use".into()]),
                             deny: None,
                         }),
@@ -1531,6 +1595,153 @@ mod tests {
         assert_eq!(
             result,
             Err(TrustGrantError::OwnershipTransitionScopeMismatch)
+        );
+    }
+
+    #[test]
+    fn ownership_chain_verifier_rejects_widening_scope_between_transitions() {
+        // Document requires item values ["item_a", "item_b"]. The first
+        // transition transfers exactly those. The second transition must be a
+        // subset of the first — transferring "item_c" in addition would widen
+        // the delegated scope, which is a violation of monotone ownership.
+        let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
+            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            version: 0,
+            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            revision: 1,
+            supersedes: None,
+            supersession_policy: RawSupersessionPolicy::Coexist,
+            issuer_authority: "https://issuer.example.com".into(),
+            origin_authority: "https://origin.example.com".into(),
+            active_owning_authority: "https://second.example.com".into(),
+            key_id: "root-key-1".into(),
+            target_scope: RawScope {
+                all: true,
+                allow: None,
+                deny: None,
+            },
+            capabilities: RawCapabilities {
+                recognize: true,
+                mint: false,
+            },
+            default_audience_scope: None,
+            resource_scope: RawResourceScope {
+                types: BTreeMap::from([(
+                    Utf16Key::new("item"),
+                    RawResourceType {
+                        all: false,
+                        allow: Some(vec![RawSelector {
+                            kind: "id".into(),
+                            all: false,
+                            values: Some(vec!["item_a".into(), "item_b".into()]),
+                            expressions: None,
+                        }]),
+                        deny: None,
+                        capabilities: RawTypeCapabilities::new(Some(true), Some(false)),
+                        constraints: RawTypeConstraints::new(
+                            RawMintingConstraints::new(None, None),
+                            None,
+                        ),
+                        operations: Some(RawOperationScope {
+                            allow: Some(vec!["custom:use".into()]),
+                            deny: None,
+                        }),
+                    },
+                )]),
+            },
+            global_constraints: None,
+            revocation: None,
+            issued_at: fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            signature: "valid-signature".into(),
+            issuer_principal: None,
+            interoperability_profile: None,
+        })
+        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+
+        let first = OwnershipTransitionRecord::new(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    .parse::<TransitionId>()
+                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
+                GrantRevision::new(1)
+                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://origin.example.com"),
+                authority("https://first.example.com"),
+            )
+            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            BTreeMap::from([(
+                ResourceTypeName::new("item")
+                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                OwnershipResourceScope::new(vec![
+                    OwnershipSelector::new("id", vec!["item_a".into(), "item_b".into()])
+                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                ])
+                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+            )]),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        )
+        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+
+        // Second transition widens the scope to also cover "item_c".
+        let second = OwnershipTransitionRecord::new(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                    .parse::<TransitionId>()
+                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
+                GrantRevision::new(2)
+                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                Some(
+                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                        .parse::<TransitionId>()
+                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                ),
+            )
+            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://first.example.com"),
+                authority("https://second.example.com"),
+            )
+            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            BTreeMap::from([(
+                ResourceTypeName::new("item")
+                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                OwnershipResourceScope::new(vec![
+                    OwnershipSelector::new(
+                        "id",
+                        vec!["item_a".into(), "item_b".into(), "item_c".into()],
+                    )
+                    .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                ])
+                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+            )]),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 15, 0),
+        )
+        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[first, second],
+            fixed_timestamp(2026, 4, 7, 13, 0, 0),
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::OwnershipTransitionScopeMismatch),
+            "a transition that widens the previous scope must be rejected"
         );
     }
 }

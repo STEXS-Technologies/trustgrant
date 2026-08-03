@@ -41,7 +41,7 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -57,7 +57,8 @@ impl SignatureVerifier for FakeSignatureVerifier {
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature() == "base64-signature"
+        if request.signature()
+            == "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA=="
             && request.key_id().as_str() == "root-key-1"
             && !request.canonical_bytes().is_empty()
         {
@@ -135,7 +136,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -248,7 +249,7 @@ fn invalid_version_fails_verification() {
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -471,12 +472,13 @@ fn resource_type_not_granted_evaluation_denied() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 9: Operation deny list (recognize in both allow and deny → deny wins)
+// Test 9: Operation allow/deny overlap is rejected at validation
 // ---------------------------------------------------------------------------
 
 #[test]
-fn operation_deny_list_evaluation_denied() {
-    // Grant with recognize in both allow and deny → deny wins.
+fn operation_deny_list_overlap_rejected_at_validation() {
+    // An operation listed in BOTH allow and deny is rejected at validation
+    // (the engine checks deny first, so the overlap would silently deny).
     let json = r#"{
   "trustgrant_id":"tg_00000000-0000-0000-0000-000000000010",
   "version":0,
@@ -495,18 +497,18 @@ fn operation_deny_list_evaluation_denied() {
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
-    let grant = verified_grant_from_json(json, RevocationStatus::Active);
-
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&grant, &recognize_request("player-123"));
-
+    let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+    let validated = trustgrant::document::ValidatedTrustGrantDocument::try_from(raw);
     assert_eq!(
-        outcome.decision().deny_reason(),
-        Some(EvaluationDenyReason::OperationDenied)
+        validated,
+        Err(TrustGrantError::OverlappingOperationAllowDeny {
+            operation: "recognize".to_owned(),
+        })
     );
 }
 
@@ -536,7 +538,7 @@ fn missing_mint_context_evaluation_denied() {
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -598,11 +600,11 @@ const MINT_WITHOUT_PRINCIPAL_SCOPE_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
-  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
+  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -664,11 +666,11 @@ const AUDIENCE_DENIED_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
-  "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://audience.example.com"],"expressions":null}],"deny":[{"kind":"authority","all":false,"values":["https://audience.example.com"],"expressions":null}]},"principal_scope":null}]},"operations":{"allow":["recognize"],"deny":null}}}},
+  "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://audience.example.com"],"expressions":null}],"deny":[{"kind":"authority","all":false,"values":["https://audience.example.com"],"expressions":null}]},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -709,7 +711,7 @@ const AUDIENCE_PRINCIPAL_DENIED_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -732,7 +734,8 @@ fn audience_principal_denied_evaluation_denied() {
 // ---------------------------------------------------------------------------
 
 /// Mint-enabled grant with per-user minting limit but no audience principal
-/// context in the request.
+/// context in the request. There is no audience scope so the request with an
+/// empty principal context reaches the minting-constraint check.
 const MISSING_AUDIENCE_PRINCIPAL_CONTEXT_JSON: &str = r#"{
   "trustgrant_id":"tg_00000000-0000-0000-0000-000000000060",
   "version":0,
@@ -747,11 +750,11 @@ const MISSING_AUDIENCE_PRINCIPAL_CONTEXT_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
-  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
+  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize","create"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -863,7 +866,7 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_minting_only"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 

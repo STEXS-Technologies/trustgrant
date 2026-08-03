@@ -101,7 +101,7 @@ impl AuthorityDiscoveryDocument {
     /// # use trustgrant_discovery::parse_authority_discovery_document;
     /// # let doc = parse_authority_discovery_document(r#"{
     /// #   "authority_id":"https://issuer.example.com",
-    /// #   "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+    /// #   "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
     /// #   "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
     /// #   "issued_at":"2026-04-07T12:00:00Z"
     /// # }"#).unwrap();
@@ -418,7 +418,7 @@ impl TryFrom<RawDelegatedPrincipalKeyDocument> for DelegatedPrincipalKeyDocument
 ///
 /// let json = r#"{
 ///   "authority_id":"https://issuer.example.com",
-///   "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+///   "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
 ///   "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
 ///   "issued_at":"2026-04-07T12:00:00Z"
 /// }"#;
@@ -448,7 +448,7 @@ pub fn parse_authority_discovery_document(
 /// let json = r#"{
 ///   "authority_id":"https://issuer.example.com",
 ///   "principal":{"kind":"service","id":"issuer-worker"},
-///   "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+///   "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
 /// }"#;
 ///
 /// let doc = parse_delegated_principal_key_document(json)
@@ -550,7 +550,7 @@ mod tests {
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 }
@@ -595,7 +595,7 @@ mod tests {
                 {
                   "key_id":"project-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z",
                   "revoked":false
@@ -627,7 +627,7 @@ mod tests {
                 {
                   "key_id":"project-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z",
                   "revoked":false
@@ -666,14 +666,14 @@ mod tests {
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key-1",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 },
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key-2",
+                  "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 }
@@ -697,7 +697,7 @@ mod tests {
                     r#"{{
                       "key_id":"root-key-{index}",
                       "algorithm":"ed25519",
-                      "public_key":"base64-public-key-{index}",
+                      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                       "not_before":"2026-04-07T12:00:00Z",
                       "not_after":"2026-04-08T12:00:00Z"
                     }}"#
@@ -737,7 +737,7 @@ mod tests {
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 }
@@ -805,7 +805,7 @@ mod tests {
                 {
                   "key_id":"revoked-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z",
                   "revoked":true
@@ -843,7 +843,7 @@ mod tests {
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 }
@@ -873,7 +873,7 @@ mod tests {
                 {
                   "key_id":"root-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z"
                 }
@@ -914,7 +914,7 @@ mod tests {
                 {
                   "key_id":"project-key-1",
                   "algorithm":"ed25519",
-                  "public_key":"base64-public-key",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                   "not_before":"2026-04-07T12:00:00Z",
                   "not_after":"2026-04-08T12:00:00Z",
                   "revoked":false

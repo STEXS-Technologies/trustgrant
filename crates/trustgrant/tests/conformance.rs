@@ -52,7 +52,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             ts("2026-01-01T00:00:00Z"),
             ts("2027-01-01T00:00:00Z"),
         )
@@ -108,7 +108,7 @@ fn make_grant_json(overrides: &[(&str, serde_json::Value)]) -> String {
             "post_revocation_effect": "block_all"
         },
         "issued_at": "2026-04-07T12:00:00Z",
-        "signature": "base64-signature",
+        "signature": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
         "issuer_principal": { "kind": "service", "id": "issuer-worker" }
     });
 
@@ -196,6 +196,8 @@ fn make_custom_op_request(
         ts("2026-06-15T12:00:00Z"),
     )
     .unwrap_or_else(|e| panic!("evaluation request: {e}"))
+    // Custom operations are state-changing; selectors must be marked verified.
+    .verify_selectors()
 }
 
 fn evaluate_json(doc_json: &str, request: &EvaluationRequest) -> EvaluationOutcome {
@@ -382,7 +384,7 @@ fn conformance_s4_missing_signature_rejected() {
     // Spec Section 4: "signature is a required field (not optional)"
     // serde will reject missing signature because the field has no Option wrapper
     let json = make_grant_json(&[]);
-    let modified = json.replace("\"signature\":\"base64-signature\",", "");
+    let modified = json.replace("\"signature\":\"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==\",", "");
     let result = RawTrustGrantDocument::parse_json_str(&modified);
     assert!(
         result.is_err(),
@@ -769,6 +771,9 @@ fn conformance_s6_1_reserved_names_rejected_as_custom() {
 #[test]
 fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
     // Spec Section 6.1: "With explicit operations: allow is primary, deny is subtractive"
+    // NOTE: an operation listed in BOTH allow and deny is rejected at
+    // validation (OverlappingOperationAllowDeny), so the subtractive-deny
+    // scenario is expressed with a disjoint deny list here.
     let json = make_grant_json(&[
         ("capabilities", json!({ "recognize": false, "mint": false })),
         (
@@ -782,7 +787,7 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
                         "capabilities": { "recognize": null, "mint": null },
                         "constraints": { "minting": { "max_total": null, "max_per_user": null }, "audience_scope": null },
                     "operations": {
-                        "allow": ["custom:op1", "custom:op2"],
+                        "allow": ["custom:op2"],
                         "deny": ["custom:op1"]
                     }
                     }
@@ -810,14 +815,15 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
         resource2,
         ts("2026-06-15T12:00:00Z"),
     )
-    .unwrap_or_else(|e| panic!("request: {e}"));
+    .unwrap_or_else(|e| panic!("request: {e}"))
+    .verify_selectors();
     let outcome2 = evaluate_json(&json, &request2);
     assert!(
         outcome2.decision().is_allowed(),
         "custom:op2 should be allowed"
     );
 
-    // Denied op should be rejected despite being in allow list
+    // Denied op should be rejected (it is in the deny list and not allowed)
     let op1 = CustomOperationName::new("custom:op1").unwrap_or_else(|e| panic!("custom op1: {e}"));
     let mut resource1 =
         ResourceContext::new("item").unwrap_or_else(|e| panic!("resource context: {e}"));
@@ -837,7 +843,8 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
         resource1,
         ts("2026-06-15T12:00:00Z"),
     )
-    .unwrap_or_else(|e| panic!("request: {e}"));
+    .unwrap_or_else(|e| panic!("request: {e}"))
+    .verify_selectors();
     let outcome1 = evaluate_json(&json, &request1);
     assert_eq!(
         outcome1.decision().deny_reason(),
@@ -891,7 +898,7 @@ fn conformance_s7_selector_all_false_at_least_one_non_empty() {
         "target_scope",
         json!({
             "all": false,
-            "allow": [{"kind": "authority", "all": false, "values": ["x"], "expressions": null}],
+            "allow": [{"kind": "authority", "all": false, "values": ["https://target.example.com"], "expressions": null}],
             "deny": null
         }),
     )]);
@@ -1065,7 +1072,7 @@ fn conformance_s9_audience_scope_override_replaces_default() {
                 {
                     "authority_id": "https://audience-a.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1084,7 +1091,7 @@ fn conformance_s9_audience_scope_override_replaces_default() {
                                 {
                                     "authority_id": "https://audience-b.example.com",
                                     "scope": { "all": true, "allow": null, "deny": null },
-                                    "principal_scope": null
+                                    "principal_scope": { "all": true, "allow": null, "deny": null }
                                 }
                             ]
                         },
@@ -1131,7 +1138,7 @@ fn conformance_s9_empty_audience_scope_on_type_uses_default() {
                 {
                     "authority_id": "https://audience.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1241,12 +1248,12 @@ fn conformance_s9_multiple_audience_entries() {
                 {
                     "authority_id": "https://audience-a.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 },
                 {
                     "authority_id": "https://audience-b.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1700,7 +1707,7 @@ fn conformance_s12_audience_scope_in_constraints_replaces_default() {
                 {
                     "authority_id": "https://default-audience.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1719,7 +1726,7 @@ fn conformance_s12_audience_scope_in_constraints_replaces_default() {
                                 {
                                     "authority_id": "https://constraint-audience.example.com",
                                     "scope": { "all": true, "allow": null, "deny": null },
-                                    "principal_scope": null
+                                    "principal_scope": { "all": true, "allow": null, "deny": null }
                                 }
                             ]
                         },

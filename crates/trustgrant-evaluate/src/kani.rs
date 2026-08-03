@@ -22,7 +22,14 @@ fn ts() -> chrono::DateTime<Utc> {
 fn signer_binding() -> ResolvedSignerBinding {
     ResolvedSignerBinding::new(
         AuthorityId::new("https://issuer.example.com").unwrap(),
-        AuthorityKeyRecord::new("root-key-1", "ed25519", "base64-public-key", ts(), ts()).unwrap(),
+        AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            ts(),
+            ts(),
+        )
+        .unwrap(),
         SignatureProfile::new("jcs+ed25519", "RFC8785").unwrap(),
         None,
     )
@@ -42,7 +49,7 @@ fn build_verified_grant() -> VerifiedTrustGrant {
         "key_id":"root-key-1",
         "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
         "capabilities":{"recognize":true,"mint":false},
-        "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+        "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
         "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":null},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
         "global_constraints":{"time":{"not_before":"2026-01-01T00:00:00Z","not_after":"2027-01-01T00:00:00Z"}},
         "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},

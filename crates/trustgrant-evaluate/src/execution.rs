@@ -100,7 +100,8 @@ impl MutationRequest {
     /// The authenticated actor performing this operation.
     ///
     /// Must be set explicitly via [`MutationRequest::with_actor`] before execution.
-    /// When `None`, the executor should reject the mutation.
+    /// The executor rejects mutations whose actor is `None` — an unaudited
+    /// mutation is never authorized.
     #[must_use]
     pub const fn actor(&self) -> &Option<AuthorityId> {
         &self.actor
@@ -116,7 +117,8 @@ impl MutationRequest {
     /// When this operation envelope expires.
     ///
     /// Must be set explicitly via [`MutationRequest::with_envelope_expiry`] before execution.
-    /// When `None`, the executor should reject the mutation.
+    /// The executor rejects mutations whose envelope expiry is `None`, and
+    /// rejects envelopes already expired relative to the executor's own clock.
     #[must_use]
     pub const fn envelope_expires_at(&self) -> Option<DateTime<Utc>> {
         self.envelope_expires_at
@@ -317,6 +319,23 @@ struct MintPrincipalKey {
     principal_context: String,
 }
 
+/// Maximum number of audit records retained by the reference executor.
+///
+/// The audit log is bounded: when the cap is reached, the oldest records are
+/// truncated so memory cannot grow without limit. This is a documented
+/// reference-executor policy; production adapters should bound their audit
+/// store equivalently.
+pub const MAX_AUDIT_LOG_LENGTH: usize = 1024;
+
+/// Appends one audit record, truncating the oldest records once the
+/// documented [`MAX_AUDIT_LOG_LENGTH`] cap is reached.
+fn push_audit_log(log: &mut Vec<MutationAuthorization>, record: MutationAuthorization) {
+    log.push(record);
+    if log.len() > MAX_AUDIT_LOG_LENGTH {
+        log.drain(0..log.len().saturating_sub(MAX_AUDIT_LOG_LENGTH));
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct InMemoryExecutionState {
     resource_versions: HashMap<ResourceKey, u64>,
@@ -352,6 +371,19 @@ pub enum InMemoryExecutionError {
     MissingTypedResourceReference,
     /// A counter or resource version cannot be advanced without overflowing.
     CounterOverflow,
+    /// A state-changing request must carry an authenticated actor identity.
+    ///
+    /// The executor rejects mutations whose [`MutationRequest::actor`] is
+    /// `None` — an unaudited mutation must never be authorized.
+    MissingMutationActor,
+    /// A state-changing request must carry an envelope expiry.
+    ///
+    /// The executor rejects mutations whose
+    /// [`MutationRequest::envelope_expires_at`] is `None` so authorization
+    /// cannot be time-unbounded.
+    MissingEnvelopeExpiry,
+    /// The request's operation envelope has already expired at execution time.
+    ExpiredMutationEnvelope,
 }
 
 impl Display for InMemoryExecutionError {
@@ -362,6 +394,15 @@ impl Display for InMemoryExecutionError {
                 formatter.write_str("resource reference is missing canonical type binding")
             }
             Self::CounterOverflow => formatter.write_str("execution counter overflow"),
+            Self::MissingMutationActor => {
+                formatter.write_str("mutation request is missing an authenticated actor")
+            }
+            Self::MissingEnvelopeExpiry => {
+                formatter.write_str("mutation request is missing an envelope expiry")
+            }
+            Self::ExpiredMutationEnvelope => {
+                formatter.write_str("mutation request envelope has expired")
+            }
         }
     }
 }
@@ -445,6 +486,20 @@ impl AtomicInventoryExecutor for InMemoryAtomicInventoryExecutor {
         let grant_id = grant.lineage().trustgrant_id();
         let intent_id = request.intent_id().clone();
 
+        // Spec §13 mutation envelope: an authenticated actor is mandatory and
+        // the envelope must not be expired relative to the executor's own
+        // clock. These are checked before idempotency so a malformed mutation
+        // is always rejected, never replayed.
+        if request.actor().is_none() {
+            return Err(InMemoryExecutionError::MissingMutationActor);
+        }
+        let Some(envelope_expires_at) = request.envelope_expires_at() else {
+            return Err(InMemoryExecutionError::MissingEnvelopeExpiry);
+        };
+        if envelope_expires_at < Utc::now() {
+            return Err(InMemoryExecutionError::ExpiredMutationEnvelope);
+        }
+
         if let Some(previous) = self.state.processed.get(&intent_id) {
             if previous.matches(grant_id, &request) {
                 return Ok(AtomicExecutionResult::Duplicate {
@@ -484,13 +539,22 @@ impl AtomicInventoryExecutor for InMemoryAtomicInventoryExecutor {
         } else {
             request.request().clone()
         };
+        // The grant's time window and revocation freshness must be judged at
+        // the executor's own clock, not a caller-supplied (possibly
+        // backdated) evaluated_at.
+        let evaluation_request = evaluation_request.with_evaluated_at(Utc::now());
         let authorization = MutationAuthorization::new(
             &request,
             EvaluationEngine::new().evaluate(grant, &evaluation_request),
         );
 
         if !authorization.outcome().decision().is_allowed() {
-            self.state.audit_log.push(authorization.clone());
+            push_audit_log(&mut self.state.audit_log, authorization.clone());
+            // Record the denied intent so a repeat short-circuits instead of
+            // re-evaluating (and potentially re-consuming a quota).
+            self.state
+                .processed
+                .insert(intent_id, authorization.clone());
             return Ok(AtomicExecutionResult::Denied { authorization });
         }
 
@@ -511,7 +575,12 @@ impl AtomicInventoryExecutor for InMemoryAtomicInventoryExecutor {
                 .ok_or(InMemoryExecutionError::MissingTypedResourceReference)?;
 
             if expected_version != current_version {
-                self.state.audit_log.push(authorization.clone());
+                push_audit_log(&mut self.state.audit_log, authorization.clone());
+                // A stale intent is a negative result: a repeat of the same
+                // request binding short-circuits instead of re-evaluating.
+                self.state
+                    .processed
+                    .insert(intent_id, authorization.clone());
                 return Ok(AtomicExecutionResult::Stale {
                     authorization,
                     current_version,
@@ -522,7 +591,7 @@ impl AtomicInventoryExecutor for InMemoryAtomicInventoryExecutor {
         let mut transaction = InMemoryExecutionTransaction {
             state: self.state.clone(),
         };
-        transaction.state.audit_log.push(authorization.clone());
+        push_audit_log(&mut transaction.state.audit_log, authorization.clone());
         let value = apply(&mut transaction, &authorization)?;
 
         if request.is_mint() {
@@ -601,12 +670,13 @@ mod tests {
 
     use super::{
         AtomicExecutionResult, AtomicInventoryExecutor, InMemoryAtomicInventoryExecutor,
-        InMemoryExecutionError, MutationRequest,
+        InMemoryExecutionError, MAX_AUDIT_LOG_LENGTH, MutationRequest,
     };
     use crate::{
         EvaluationDenyReason, EvaluationRequest, IntentId, RequestedCapability, RequestedOperation,
         ResourceBinding, ResourceContext, ResourceRef, TemplateRef,
     };
+    use trustgrant_domain::CustomOperationName;
 
     fn timestamp() -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
@@ -644,7 +714,7 @@ mod tests {
               "capabilities":__CAPABILITIES__,
               "default_audience_scope":null,
               "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":__TYPE_CAPABILITIES__,"constraints":{"minting":{"max_total":__MAX_TOTAL__,"max_per_user":1},"audience_scope":null},"operations":__OPERATIONS__}}},
-              "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2027-04-08T12:00:00Z"}},
+              "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
               "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
               "issued_at":"2026-04-07T12:00:00Z",
               "signature":"base64-signature"
@@ -663,9 +733,9 @@ mod tests {
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 timestamp(),
-                Utc.with_ymd_and_hms(2027, 4, 7, 12, 0, 0)
+                Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("fixed timestamp should be valid")),
             )
@@ -681,12 +751,14 @@ mod tests {
             OwnershipProofKind::StaticOwner,
             None,
         );
+        // The executor re-stamps evaluated_at to its own clock (Utc::now()),
+        // so the revocation record must stay fresh far into the future.
         let revocation = RevocationRecord::new(
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
             timestamp(),
-            Utc.with_ymd_and_hms(2026, 4, 7, 12, 5, 0)
+            Utc.with_ymd_and_hms(2099, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap_or_else(|| panic!("fixed timestamp should be valid")),
         )
@@ -713,7 +785,25 @@ mod tests {
         resource
     }
 
+    fn actor() -> AuthorityId {
+        authority("https://actor.example.com")
+    }
+
+    fn envelope_expiry() -> chrono::DateTime<Utc> {
+        Utc::now()
+            .checked_add_signed(chrono::Duration::hours(1))
+            .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+    }
+
     fn existing_mutation(intent_id: &str, expected_version: u64) -> MutationRequest {
+        existing_mutation_base(intent_id, expected_version)
+            .with_actor(actor())
+            .with_envelope_expiry(envelope_expiry())
+    }
+
+    /// Builds a recognize mutation with a verified intent but no actor or
+    /// envelope, so tests can exercise the executor's envelope enforcement.
+    fn existing_mutation_base(intent_id: &str, expected_version: u64) -> MutationRequest {
         let intent_id = IntentId::new(intent_id)
             .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
         let request = EvaluationRequest::new(
@@ -733,12 +823,17 @@ mod tests {
             timestamp(),
         )
         .unwrap_or_else(|error| panic!("request should be valid: {error}"))
-        .with_intent_id(intent_id);
+        .with_intent_id(intent_id)
+        .verify_selectors();
         MutationRequest::try_from(request)
             .unwrap_or_else(|error| panic!("mutation should be valid: {error}"))
     }
 
     fn mint_mutation(intent_id: &str) -> MutationRequest {
+        mint_mutation_with_kind(intent_id, "actor")
+    }
+
+    fn mint_mutation_with_kind(intent_id: &str, kind: &str) -> MutationRequest {
         let intent_id = IntentId::new(intent_id)
             .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
         let mut request = EvaluationRequest::new(
@@ -754,10 +849,12 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("request should be valid: {error}"));
         request
-            .insert_audience_principal_selector("actor", "player-123")
+            .insert_audience_principal_selector(kind, "player-123")
             .unwrap_or_else(|error| panic!("principal should be valid: {error}"));
         MutationRequest::try_from(request.with_intent_id(intent_id).verify_selectors())
             .unwrap_or_else(|error| panic!("mutation should be valid: {error}"))
+            .with_actor(actor())
+            .with_envelope_expiry(envelope_expiry())
     }
 
     #[test]
@@ -1030,9 +1127,12 @@ mod tests {
             timestamp(),
         )
         .unwrap_or_else(|error| panic!("request should be valid: {error}"))
-        .with_intent_id(intent_id);
+        .with_intent_id(intent_id)
+        .verify_selectors();
         let second_mutation = MutationRequest::try_from(second_request)
-            .unwrap_or_else(|error| panic!("mutation should be valid: {error}"));
+            .unwrap_or_else(|error| panic!("mutation should be valid: {error}"))
+            .with_actor(actor())
+            .with_envelope_expiry(envelope_expiry());
 
         let second = executor
             .authorize_and_execute(&grant, second_mutation, |_, _| Ok(()))
@@ -1056,6 +1156,320 @@ mod tests {
         assert_eq!(
             format!("{}", InMemoryExecutionError::CounterOverflow),
             "execution counter overflow"
+        );
+        assert_eq!(
+            format!("{}", InMemoryExecutionError::MissingMutationActor),
+            "mutation request is missing an authenticated actor"
+        );
+        assert_eq!(
+            format!("{}", InMemoryExecutionError::MissingEnvelopeExpiry),
+            "mutation request is missing an envelope expiry"
+        );
+        assert_eq!(
+            format!("{}", InMemoryExecutionError::ExpiredMutationEnvelope),
+            "mutation request envelope has expired"
+        );
+    }
+
+    // ── C2: mutation envelope enforcement ──────────────────────────────
+
+    #[test]
+    fn executor_rejects_mutation_without_actor() {
+        let grant = verified_grant(false, 0);
+        let resource = ResourceRef::new_typed(
+            authority("https://issuer.example.com"),
+            "item",
+            "resource-42",
+        )
+        .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"));
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+        executor
+            .register_resource(&resource, 1)
+            .unwrap_or_else(|error| panic!("resource should register: {error}"));
+
+        let mutation = existing_mutation_base("no-actor-1", 1);
+        let result = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+
+        assert_eq!(
+            result,
+            Err(InMemoryExecutionError::MissingMutationActor),
+            "a mutation without an authenticated actor must be rejected"
+        );
+    }
+
+    #[test]
+    fn executor_rejects_mutation_without_envelope_expiry() {
+        let grant = verified_grant(false, 0);
+        let resource = ResourceRef::new_typed(
+            authority("https://issuer.example.com"),
+            "item",
+            "resource-42",
+        )
+        .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"));
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+        executor
+            .register_resource(&resource, 1)
+            .unwrap_or_else(|error| panic!("resource should register: {error}"));
+
+        let mutation = existing_mutation_base("no-envelope-1", 1).with_actor(actor());
+        let result = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+
+        assert_eq!(
+            result,
+            Err(InMemoryExecutionError::MissingEnvelopeExpiry),
+            "a mutation without an envelope expiry must be rejected"
+        );
+    }
+
+    #[test]
+    fn executor_rejects_expired_envelope() {
+        let grant = verified_grant(false, 0);
+        let resource = ResourceRef::new_typed(
+            authority("https://issuer.example.com"),
+            "item",
+            "resource-42",
+        )
+        .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"));
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+        executor
+            .register_resource(&resource, 1)
+            .unwrap_or_else(|error| panic!("resource should register: {error}"));
+
+        let mutation = existing_mutation_base("expired-envelope-1", 1)
+            .with_actor(actor())
+            .with_envelope_expiry(
+                Utc::now()
+                    .checked_sub_signed(chrono::Duration::hours(1))
+                    .unwrap_or_else(|| panic!("envelope expiry should not underflow")),
+            );
+        let result = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+
+        assert_eq!(
+            result,
+            Err(InMemoryExecutionError::ExpiredMutationEnvelope),
+            "an expired envelope must be rejected relative to the executor's clock"
+        );
+    }
+
+    #[test]
+    fn executor_re_stamps_backdated_evaluated_at() {
+        // The grant window starts 2026-04-07T12:00:00Z. The request is built
+        // with a backdated evaluated_at before that bound — if the executor
+        // honored it, evaluation would deny with NotYetValid. Re-stamping to
+        // the executor's own clock must make the mutation apply.
+        let grant = verified_grant(false, 0);
+        let resource = ResourceRef::new_typed(
+            authority("https://issuer.example.com"),
+            "item",
+            "resource-42",
+        )
+        .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"));
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+        executor
+            .register_resource(&resource, 1)
+            .unwrap_or_else(|error| panic!("resource should register: {error}"));
+
+        let intent_id = IntentId::new("backdated-1")
+            .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
+        let request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Recognize),
+            ResourceBinding::Existing(
+                ResourceRef::new_typed(
+                    authority("https://issuer.example.com"),
+                    "item",
+                    "resource-42",
+                )
+                .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"))
+                .with_expected_version(1),
+            ),
+            authority("https://target.example.com"),
+            authority("https://audience.example.com"),
+            resource_context(),
+            Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("fixed timestamp should be valid")),
+        )
+        .unwrap_or_else(|error| panic!("request should be valid: {error}"))
+        .with_intent_id(intent_id)
+        .verify_selectors();
+        let mutation = MutationRequest::try_from(request)
+            .unwrap_or_else(|error| panic!("mutation should be valid: {error}"))
+            .with_actor(actor())
+            .with_envelope_expiry(envelope_expiry());
+
+        let result = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+
+        assert!(
+            matches!(result, Ok(AtomicExecutionResult::Applied { .. })),
+            "a backdated evaluated_at must be re-stamped to the executor's clock: {result:?}"
+        );
+    }
+
+    // ── C1: per-user mint cap is keyed canonically ─────────────────────
+
+    #[test]
+    fn per_user_mint_cap_is_shared_across_case_variant_kinds() {
+        let grant = verified_grant(true, 10);
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+
+        let first = executor
+            .authorize_and_execute(
+                &grant,
+                mint_mutation_with_kind("case-mint-1", "actor"),
+                |_, _| Ok(()),
+            )
+            .unwrap_or_else(|error| panic!("first mint should not error: {error}"));
+        assert!(
+            matches!(first, AtomicExecutionResult::Applied { .. }),
+            "first mint should apply: {first:?}"
+        );
+
+        // A case-variant kind (Actor vs actor) must NOT open a fresh per-user
+        // counter: the principal context keys must collapse.
+        let second = executor
+            .authorize_and_execute(
+                &grant,
+                mint_mutation_with_kind("case-mint-2", "Actor"),
+                |_, _| Ok(()),
+            )
+            .unwrap_or_else(|error| panic!("second mint should not error: {error}"));
+
+        assert!(
+            matches!(
+                second,
+                AtomicExecutionResult::Denied { ref authorization }
+                    if authorization.outcome().decision().deny_reason()
+                        == Some(EvaluationDenyReason::MintPerUserLimitReached)
+            ),
+            "a case-variant principal kind must not multiply the per-user counter: {second:?}"
+        );
+    }
+
+    // ── C3: custom-op mutations require verified selectors ─────────────
+
+    #[test]
+    fn custom_operation_mutation_with_unverified_selectors_is_rejected() {
+        let grant = verified_grant(false, 0);
+        let resource = ResourceRef::new_typed(
+            authority("https://issuer.example.com"),
+            "item",
+            "resource-42",
+        )
+        .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"));
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+        executor
+            .register_resource(&resource, 1)
+            .unwrap_or_else(|error| panic!("resource should register: {error}"));
+
+        let intent_id = IntentId::new("custom-unverified-1")
+            .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
+        let custom_op = CustomOperationName::new("asset.download")
+            .unwrap_or_else(|error| panic!("custom operation should be valid: {error}"));
+        // Deliberately omit verify_selectors().
+        let request = EvaluationRequest::new(
+            RequestedOperation::Custom(custom_op),
+            ResourceBinding::Existing(
+                ResourceRef::new_typed(
+                    authority("https://issuer.example.com"),
+                    "item",
+                    "resource-42",
+                )
+                .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"))
+                .with_expected_version(1),
+            ),
+            authority("https://target.example.com"),
+            authority("https://audience.example.com"),
+            resource_context(),
+            timestamp(),
+        )
+        .unwrap_or_else(|error| panic!("request should be valid: {error}"))
+        .with_intent_id(intent_id);
+        let mutation = MutationRequest::try_from(request)
+            .unwrap_or_else(|error| panic!("mutation should be valid: {error}"))
+            .with_actor(actor())
+            .with_envelope_expiry(envelope_expiry());
+
+        let result = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+
+        assert!(
+            matches!(
+                result,
+                Ok(AtomicExecutionResult::Denied { ref authorization })
+                    if authorization.outcome().decision().deny_reason()
+                        == Some(EvaluationDenyReason::UnverifiedSelectors)
+            ),
+            "a custom-op mutation with unverified selectors must be rejected: {result:?}"
+        );
+    }
+
+    // ── C7: negative intents short-circuit; audit log is bounded ───────
+
+    #[test]
+    fn repeated_denied_intent_short_circuits() {
+        let grant = verified_grant(true, 1);
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+
+        let first = executor
+            .authorize_and_execute(&grant, mint_mutation("repeat-deny-1"), |_, _| Ok(()))
+            .unwrap_or_else(|error| panic!("first mint should not error: {error}"));
+        assert!(matches!(first, AtomicExecutionResult::Applied { .. }));
+
+        let second = executor
+            .authorize_and_execute(&grant, mint_mutation("repeat-deny-2"), |_, _| Ok(()))
+            .unwrap_or_else(|error| panic!("second mint should not error: {error}"));
+        assert!(
+            matches!(
+                second,
+                AtomicExecutionResult::Denied { ref authorization }
+                    if authorization.outcome().decision().deny_reason()
+                        == Some(EvaluationDenyReason::MintTotalLimitReached)
+            ),
+            "quota-exceeding mint should be denied: {second:?}"
+        );
+
+        // Repeating the denied intent must short-circuit as a Duplicate
+        // carrying the denied decision, not re-evaluate or re-attempt.
+        let third = executor
+            .authorize_and_execute(&grant, mint_mutation("repeat-deny-2"), |_, _| Ok(()))
+            .unwrap_or_else(|error| panic!("repeat should not error: {error}"));
+        match third {
+            AtomicExecutionResult::Duplicate { authorization } => {
+                assert!(
+                    !authorization.outcome().decision().is_allowed(),
+                    "the short-circuited duplicate must reflect the denied decision"
+                );
+            }
+            other @ (AtomicExecutionResult::Applied { .. }
+            | AtomicExecutionResult::Denied { .. }
+            | AtomicExecutionResult::Stale { .. }
+            | AtomicExecutionResult::IntentConflict { .. }) => {
+                panic!("expected Duplicate for a repeated denied intent, got {other:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn audit_log_does_not_grow_beyond_cap() {
+        let grant = verified_grant(true, 0);
+        let mut executor = InMemoryAtomicInventoryExecutor::new();
+
+        // Every mint is denied (max_total = 0), so each execution appends an
+        // audit record. The log must stay bounded at MAX_AUDIT_LOG_LENGTH.
+        for index in 0..(MAX_AUDIT_LOG_LENGTH + 64) {
+            let mutation = mint_mutation(&format!("audit-cap-{index}"));
+            let result = executor
+                .authorize_and_execute(&grant, mutation, |_, _| Ok(()))
+                .unwrap_or_else(|error| panic!("execution should not error: {error}"));
+            assert!(
+                matches!(result, AtomicExecutionResult::Denied { .. }),
+                "mint against max_total=0 must be denied: {result:?}"
+            );
+        }
+
+        assert_eq!(
+            executor.audit_log().len(),
+            MAX_AUDIT_LOG_LENGTH,
+            "audit log must not grow beyond the documented cap"
         );
     }
 }

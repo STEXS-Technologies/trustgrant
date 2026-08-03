@@ -633,9 +633,9 @@ const G10_GRANT_JSON: &str = r#"{
   "default_audience_scope":null,
   "resource_scope":{"types":{}},
   "global_constraints":null,
-  "revocation":{"revocable":false,"revocation_endpoint":"","post_revocation_effect":"block_all"},
+  "revocation":{"revocable":false,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
@@ -653,7 +653,7 @@ fn ensure_metadata_matches_document_rejects_key_id_mismatch() {
             AuthorityKeyRecord::new(
                 "different-key-id",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )
@@ -716,7 +716,7 @@ const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -738,7 +738,7 @@ const NO_DELEGATION_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -757,7 +757,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
     {
       "key_id":"project-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-delegated-public-key",
+      "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z",
       "revoked":false
@@ -783,7 +783,7 @@ const DELEGATED_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -805,7 +805,7 @@ const NON_REVOCABLE_DELEGATED_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":false,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -821,7 +821,7 @@ const ORIGIN_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"origin-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-origin-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -839,7 +839,7 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"successor-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-successor-public-key",
+      "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -869,7 +869,7 @@ const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://successor.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 

@@ -73,8 +73,11 @@ fn make_revocation_record(
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
+                // checked_at must be at/after the document's issued_at (the
+                // vectors issue at 2026-06-01) while staying before the stale
+                // fresh_until (evaluated_at - 1s).
                 evaluated_at
-                    .checked_add_signed(chrono::Duration::days(-30))
+                    .checked_add_signed(chrono::Duration::days(-10))
                     .unwrap(),
                 evaluated_at
                     .checked_add_signed(chrono::Duration::seconds(-1))
@@ -88,7 +91,7 @@ fn make_revocation_record(
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 evaluated_at
-                    .checked_add_signed(chrono::Duration::days(-30))
+                    .checked_add_signed(chrono::Duration::days(-10))
                     .unwrap(),
                 evaluated_at
                     .checked_add_signed(chrono::Duration::seconds(-1))
@@ -122,7 +125,7 @@ fn make_metadata(
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 timestamp("2026-01-01T00:00:00Z"),
                 timestamp("2027-01-01T00:00:00Z"),
             )

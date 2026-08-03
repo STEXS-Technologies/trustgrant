@@ -258,6 +258,7 @@ impl RawSelector {
 
 /// Wire representation of top-level built-in capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawCapabilities {
     /// Whether the `recognize` capability is enabled.
     pub recognize: bool,
@@ -333,6 +334,7 @@ impl RawResourceType {
 ///
 /// `None` means "inherit from the top-level capabilities block".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawTypeCapabilities {
     /// Per-type `recognize` override (`None` = inherit).
     pub recognize: Option<bool>,
@@ -374,6 +376,7 @@ impl RawTypeConstraints {
 
 /// Wire representation of minting constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawMintingConstraints {
     /// Maximum total number of mint operations allowed.
     pub max_total: Option<u64>,
@@ -414,10 +417,7 @@ impl RawOperationScope {
 
     /// Custom operations scope should be used in a raw document or draft.
     #[must_use]
-    pub const fn new(
-        allow: Option<Vec<CompactString>>,
-        deny: Option<Vec<CompactString>>,
-    ) -> Self {
+    pub const fn new(allow: Option<Vec<CompactString>>, deny: Option<Vec<CompactString>>) -> Self {
         Self { allow, deny }
     }
 }
@@ -707,4 +707,67 @@ mod tests {
         assert_eq!(parsed, Err(TrustGrantError::InvalidJsonDocument));
     }
 
+    fn minimal_document_with_capabilities_json(
+        capabilities: &str,
+        resource_capabilities: &str,
+        minting: &str,
+    ) -> String {
+        format!(
+            r#"{{
+              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "version":0,
+              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "revision":1,
+              "supersession_policy":"coexist",
+              "issuer_authority":"https://issuer.example.com",
+              "origin_authority":"https://issuer.example.com",
+              "active_owning_authority":"https://issuer.example.com",
+              "key_id":"root-key-1",
+              "target_scope":{{"all":true,"allow":null,"deny":null}},
+              "capabilities":{capabilities},
+              "resource_scope":{{"types":{{"item":{{"all":true,"allow":null,"deny":null,"capabilities":{resource_capabilities},"constraints":{{"minting":{minting},"audience_scope":null}},"operations":null}}}}}},
+              "issued_at":"2026-04-07T12:00:00Z",
+              "signature":"base64-signature"
+            }}"#
+        )
+    }
+
+    #[test]
+    fn parse_json_str_rejects_unknown_fields_in_capabilities() {
+        let json = minimal_document_with_capabilities_json(
+            r#"{"recognize":true,"mint":false,"evil":1}"#,
+            r#"{"recognize":null,"mint":null}"#,
+            r#"{"max_total":null,"max_per_user":null}"#,
+        );
+        assert_eq!(
+            RawTrustGrantDocument::parse_json_str(&json),
+            Err(TrustGrantError::InvalidJsonDocument)
+        );
+    }
+
+    #[test]
+    fn parse_json_str_rejects_unknown_fields_in_type_capabilities() {
+        let json = minimal_document_with_capabilities_json(
+            r#"{"recognize":true,"mint":false}"#,
+            r#"{"recognize":null,"mint":null,"evil":1}"#,
+            r#"{"max_total":null,"max_per_user":null}"#,
+        );
+        assert_eq!(
+            RawTrustGrantDocument::parse_json_str(&json),
+            Err(TrustGrantError::InvalidJsonDocument)
+        );
+    }
+
+    #[test]
+    fn parse_json_str_rejects_unknown_fields_in_minting_constraints() {
+        let json = minimal_document_with_capabilities_json(
+            r#"{"recognize":true,"mint":false}"#,
+            r#"{"recognize":null,"mint":null}"#,
+            r#"{"max_total":null,"max_per_user":null,"evil":1}"#,
+        );
+        assert_eq!(
+            RawTrustGrantDocument::parse_json_str(&json),
+            Err(TrustGrantError::InvalidJsonDocument)
+        );
+    }
 }
