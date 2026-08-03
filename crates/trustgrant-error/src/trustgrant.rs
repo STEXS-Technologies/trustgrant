@@ -1014,9 +1014,10 @@ mod tests {
 
     #[test]
     fn every_variant_has_nonempty_display() {
-        // This array should grow as new variants are added.
-        // If it fails, you added a variant without a #[error("...")] or
-        // forgot to add it to this list.
+        // This match is exhaustive by construction: it must name every
+        // `TrustGrantError` variant, so adding a new variant without updating
+        // this test fails to compile instead of silently passing. Each arm
+        // renders the Display string of one representative value of a variant.
         let all_variants: Vec<TrustGrantError> = vec![
             TrustGrantError::EmptyAuthorityId,
             TrustGrantError::EmptyStringField("x"),
@@ -1045,6 +1046,14 @@ mod tests {
             TrustGrantError::DuplicateSelector,
             TrustGrantError::DuplicateKeyId,
             TrustGrantError::DuplicateOperationName,
+            TrustGrantError::DuplicateAudienceAuthority,
+            TrustGrantError::MissingMutationIntentId,
+            TrustGrantError::MissingExpectedResourceVersion,
+            TrustGrantError::MissingResourceTypeBinding,
+            TrustGrantError::MissingTemplateId,
+            TrustGrantError::InvalidMutationResourceBinding,
+            TrustGrantError::InvalidMintQuantity,
+            TrustGrantError::ResourceTypeBindingMismatch,
             TrustGrantError::ReservedOperationName,
             TrustGrantError::InvalidJsonDocument,
             TrustGrantError::CanonicalizationFailure,
@@ -1123,11 +1132,104 @@ mod tests {
         ];
 
         for variant in &all_variants {
-            let display = variant.to_string();
-            assert!(
-                !display.is_empty(),
-                "variant should have a non-empty Display string: {variant:?}"
-            );
+            // The compiler rejects this match if a variant is missing, making
+            // Display coverage genuinely exhaustive.
+            match variant {
+                TrustGrantError::EmptyAuthorityId
+                | TrustGrantError::EmptyStringField(_)
+                | TrustGrantError::InvalidStringFieldCharacter { .. }
+                | TrustGrantError::InvalidAuthorityIdCharacter(_)
+                | TrustGrantError::InvalidAuthorityIdMissingScheme
+                | TrustGrantError::InvalidScopeShape(_)
+                | TrustGrantError::InvalidSelectorShape
+                | TrustGrantError::UnsupportedSelectorExpressionPredicate(_)
+                | TrustGrantError::InvalidSelectorExpressionSyntax
+                | TrustGrantError::DocumentTooLarge { .. }
+                | TrustGrantError::CollectionTooLarge { .. }
+                | TrustGrantError::StringTooLong { .. }
+                | TrustGrantError::DuplicateSelector
+                | TrustGrantError::DuplicateKeyId
+                | TrustGrantError::DuplicateOperationName
+                | TrustGrantError::DuplicateAudienceAuthority
+                | TrustGrantError::MissingMutationIntentId
+                | TrustGrantError::MissingExpectedResourceVersion
+                | TrustGrantError::MissingResourceTypeBinding
+                | TrustGrantError::MissingTemplateId
+                | TrustGrantError::InvalidMutationResourceBinding
+                | TrustGrantError::InvalidMintQuantity
+                | TrustGrantError::ResourceTypeBindingMismatch
+                | TrustGrantError::ReservedOperationName
+                | TrustGrantError::InvalidJsonDocument
+                | TrustGrantError::CanonicalizationFailure
+                | TrustGrantError::InvalidDiscoveryDocument
+                | TrustGrantError::InvalidDelegatedPrincipalDocument
+                | TrustGrantError::InvalidRevocationProofDocument
+                | TrustGrantError::InvalidOwnershipTransitionDocument
+                | TrustGrantError::SignatureVerificationFailed
+                | TrustGrantError::OwnershipTransitionPredecessorSignatureFailed
+                | TrustGrantError::OwnershipTransitionSuccessorSignatureFailed
+                | TrustGrantError::SignerAuthorityMismatch
+                | TrustGrantError::KeyIdMismatch
+                | TrustGrantError::DiscoveryAuthorityMismatch
+                | TrustGrantError::DelegatedDiscoveryAuthorityMismatch
+                | TrustGrantError::MissingSigningKey
+                | TrustGrantError::DelegationNotSupported
+                | TrustGrantError::DelegatedPrincipalMismatch
+                | TrustGrantError::OwnershipOriginMismatch
+                | TrustGrantError::ActiveOwningAuthorityMismatch
+                | TrustGrantError::MissingOwnershipTransitionChain
+                | TrustGrantError::OwnershipTransitionOriginMismatch
+                | TrustGrantError::OwnershipTransitionActiveOwnerMismatch
+                | TrustGrantError::InvalidOwnershipTransitionChain
+                | TrustGrantError::OwnershipTransitionScopeMismatch
+                | TrustGrantError::SignerKeyInactive
+                | TrustGrantError::SignatureProfileMismatch
+                | TrustGrantError::IssuerPrincipalMismatch
+                | TrustGrantError::InvalidRevocationFreshnessWindow
+                | TrustGrantError::InvalidRevocationPolicy
+                | TrustGrantError::StaleRevocationRecord
+                | TrustGrantError::InsufficientRevocationProofFinality
+                | TrustGrantError::VerificationPostureRequiresNonLiveRevocation
+                | TrustGrantError::MissingAuthorityDiscoveryDocument
+                | TrustGrantError::MissingDelegatedPrincipalDocument
+                | TrustGrantError::MissingRevocationProof
+                | TrustGrantError::RevocationProofGrantMismatch
+                | TrustGrantError::ConflictingProofBundleEntry(_)
+                | TrustGrantError::UnexpectedRevocationProofForNonRevocableGrant
+                | TrustGrantError::MissingIdSeparator
+                | TrustGrantError::InvalidIdPrefix { .. }
+                | TrustGrantError::InvalidIdUuid
+                | TrustGrantError::InvalidProtocolVersion(_)
+                | TrustGrantError::InvalidSupersedesForFirstRevision
+                | TrustGrantError::MissingSupersedesForNonFirstOwnershipTransitionRevision
+                | TrustGrantError::SelfSupersession
+                | TrustGrantError::InvalidOwnershipTransitionParties
+                | TrustGrantError::InvalidOwnershipTransitionScope
+                | TrustGrantError::InvalidOwnershipTransitionEffectiveAt
+                | TrustGrantError::InvalidOwnershipTransitionAcceptanceTime
+                | TrustGrantError::UnsupportedV0WireSupersessionPolicy
+                | TrustGrantError::InvalidPersistedVerifiedGrantRecord(_)
+                | TrustGrantError::UnsupportedPersistedVerifiedGrantRecordVersion(_)
+                | TrustGrantError::InvalidTimeWindow
+                | TrustGrantError::InvalidKeyValidityWindow
+                | TrustGrantError::InvalidTimestamp { .. }
+                | TrustGrantError::PartialTimeWindow
+                | TrustGrantError::BuilderRequiresResourceType
+                | TrustGrantError::AudienceEntryWithoutPrincipalScope { .. }
+                | TrustGrantError::DuplicateAudiencePrincipal
+                | TrustGrantError::OverlappingOperationAllowDeny { .. }
+                | TrustGrantError::OrphanedAudiencePrincipal
+                | TrustGrantError::EmptyPrincipalScope
+                | TrustGrantError::EmptySelectorValues
+                | TrustGrantError::ZeroRevision
+                | TrustGrantError::DuplicateResourceType { .. } => {
+                    let display = variant.to_string();
+                    assert!(
+                        !display.is_empty(),
+                        "variant should have a non-empty Display string: {variant:?}"
+                    );
+                }
+            }
         }
     }
 }

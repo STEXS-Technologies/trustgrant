@@ -17,6 +17,18 @@ use trustgrant_error::limits::{MAX_OWNERSHIP_CHAIN_LENGTH, ensure_collection_lim
 /// declared active owning authority. Returns a normalized
 /// [`OwnershipVerificationRecord`] that captures the verified ownership
 /// state.
+///
+/// # `accepted_at` ordering is enforced upstream only
+///
+/// This verifier consumes normalized [`OwnershipTransitionRecord`]s, which do
+/// not carry the successor's `accepted_at` timestamp. The invariant
+/// `accepted_at <= effective_at` (a transition cannot take effect before the
+/// successor accepted it) is therefore enforced ONLY on the full
+/// [`OwnershipTransitionVerifier`] path, which validates the raw wire
+/// documents that carry `accepted_at`. Integrators that construct
+/// [`OwnershipTransitionRecord`]s directly and skip that path bypass the
+/// check; the fix requires carrying `accepted_at` on the record type (the
+/// document crate) and is tracked as a cross-crate follow-up.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OwnershipChainVerifier;
 
@@ -54,6 +66,24 @@ impl OwnershipChainVerifier {
     /// Returns [`TrustGrantError`] when the resolved chain is missing,
     /// inconsistent, not yet active, or does not cover the document resource
     /// scope.
+    ///
+    /// # Coverage semantics for `all=true` resource types
+    ///
+    /// A document resource type with `all=true` grants EVERY resource of that
+    /// type, so any explicit transition scope for the type trivially
+    /// satisfies the coverage check — including a transition that transfers
+    /// only a single value. This keeps issue-#3 preset grants (which produce
+    /// `all=true` resource types) transferable, but it WEAKENS the ownership
+    /// proof: for an `all=true` type, a verified chain proves only that SOME
+    /// scope was transferred, NOT that the successor owns the full resource
+    /// scope. Issuers that need precise ownership semantics should narrow the
+    /// grant's resource scope to exactly the transferred values before
+    /// issuing, so the chain verifies an exact-match ownership claim.
+    ///
+    /// Each successive transition is also required to be monotone
+    /// non-widening: a transition may only transfer a subset of what the
+    /// previous transition held, so a predecessor holding `{item A}` cannot
+    /// transfer `{item A, item B}`.
     pub fn verify_document_ownership(
         self,
         document: &ValidatedTrustGrantDocument,
@@ -228,7 +258,9 @@ fn ensure_resource_type_scope_covered(
     }
 
     // An all=true resource type grants every resource of that type, so any
-    // transition scope for the type trivially satisfies coverage.
+    // transition scope for the type trivially satisfies coverage. NOTE (E5):
+    // this means the chain does NOT prove the successor owns the full scope
+    // for an all=true type — see `verify_document_ownership`'s doc comment.
     if document_resource_type.all() {
         return Ok(());
     }
@@ -1416,6 +1448,109 @@ mod tests {
         assert!(
             result.is_ok(),
             "an all=true resource type must pass chain coverage: {result:?}"
+        );
+    }
+
+    #[test]
+    fn all_true_document_verifies_with_narrow_transition_scope() {
+        // Documents the all=true coverage weakening (E5): an all=true
+        // resource type covers EVERY resource of the type, so a transition
+        // transferring only a single value still verifies the chain. The
+        // ownership proof therefore does NOT prove the successor owns the full
+        // scope — issuers needing precise ownership must narrow the grant to
+        // the transferred values.
+        let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
+            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            version: 0,
+            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            revision: 1,
+            supersedes: None,
+            supersession_policy: RawSupersessionPolicy::Coexist,
+            issuer_authority: "https://issuer.example.com".into(),
+            origin_authority: "https://origin.example.com".into(),
+            active_owning_authority: "https://successor.example.com".into(),
+            key_id: "root-key-1".into(),
+            target_scope: RawScope {
+                all: true,
+                allow: None,
+                deny: None,
+            },
+            capabilities: RawCapabilities {
+                recognize: true,
+                mint: false,
+            },
+            default_audience_scope: None,
+            resource_scope: RawResourceScope {
+                types: BTreeMap::from([(
+                    Utf16Key::new("item"),
+                    RawResourceType {
+                        all: true,
+                        allow: None,
+                        deny: None,
+                        capabilities: RawTypeCapabilities::new(Some(true), Some(false)),
+                        constraints: RawTypeConstraints::new(
+                            RawMintingConstraints::new(None, None),
+                            None,
+                        ),
+                        operations: None,
+                    },
+                )]),
+            },
+            global_constraints: None,
+            revocation: None,
+            issued_at: fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            signature: "valid-signature".into(),
+            issuer_principal: None,
+            interoperability_profile: None,
+        })
+        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+
+        // The transition scope covers only ONE value ("canonical_item_1") of
+        // an all=true type — trivially a strict subset of the type's implicit
+        // coverage, yet the chain verifies.
+        let record = OwnershipTransitionRecord::new(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    .parse::<TransitionId>()
+                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
+                GrantRevision::new(1)
+                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                None,
+            )
+            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://origin.example.com"),
+                authority("https://successor.example.com"),
+            )
+            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            BTreeMap::from([(
+                ResourceTypeName::new("item")
+                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                OwnershipResourceScope::new(vec![
+                    OwnershipSelector::new("id", vec!["canonical_item_1".into()])
+                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                ])
+                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+            )]),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        )
+        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[record],
+            fixed_timestamp(2026, 4, 7, 12, 30, 0),
+        );
+
+        assert!(
+            result.is_ok(),
+            "an all=true type verifies even when the transition transfers a single value: \
+             {result:?}"
         );
     }
 

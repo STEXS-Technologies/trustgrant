@@ -44,6 +44,10 @@ pub struct NormalizedTrustGrantDocument {
     issued_at: DateTime<Utc>,
     issuer_principal: Option<ValidatedPrincipal>,
     interoperability_profile: Option<InteroperabilityProfile>,
+    /// The original wire `signature` string. Retained so persisted verified
+    /// records can carry the exact signature that was verified, enabling
+    /// cryptographic re-verification on rehydration.
+    signature: CompactString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +65,7 @@ pub(crate) struct NormalizedTrustGrantDocumentParts {
     pub(crate) issued_at: DateTime<Utc>,
     pub(crate) issuer_principal: Option<ValidatedPrincipal>,
     pub(crate) interoperability_profile: Option<InteroperabilityProfile>,
+    pub(crate) signature: CompactString,
 }
 
 impl NormalizedTrustGrantDocument {
@@ -81,6 +86,7 @@ impl NormalizedTrustGrantDocument {
             issued_at: parts.issued_at,
             issuer_principal: parts.issuer_principal,
             interoperability_profile: parts.interoperability_profile,
+            signature: parts.signature,
         }
     }
 
@@ -162,6 +168,12 @@ impl NormalizedTrustGrantDocument {
         self.interoperability_profile.as_ref()
     }
 
+    /// The original wire signature string that was verified.
+    #[must_use]
+    pub fn signature(&self) -> &str {
+        self.signature.as_str()
+    }
+
     pub(crate) fn into_raw_document_for_consistency_check(
         self,
     ) -> Result<RawTrustGrantDocument, TrustGrantError> {
@@ -225,13 +237,15 @@ impl NormalizedTrustGrantDocument {
             }),
             revocation: self.revocation.map(|revocation| {
                 RawRevocation::new(revocation.revocable(), revocation.revocation_endpoint())
+                    .with_post_revocation_effect(revocation.post_revocation_effect())
             }),
             issued_at: self.issued_at,
-            // Rehydrate consistency checks reuse the raw->validated conversion
-            // path. The protocol rule excludes `signature` from signed
-            // canonical bytes, but raw validation still requires the published
-            // document field to be present and non-empty.
-            signature: CompactString::from("rehydrated-signature"),
+            // The protocol rule excludes `signature` from signed canonical
+            // bytes, but raw validation still requires the published document
+            // field to be present and non-empty. Preserve the original
+            // signature so reconstructed documents remain faithful to what was
+            // actually verified.
+            signature: self.signature,
             issuer_principal: self.issuer_principal.as_ref().map(raw_principal),
             interoperability_profile: self.interoperability_profile.clone(),
         })
@@ -254,6 +268,7 @@ impl From<ValidatedTrustGrantDocument> for NormalizedTrustGrantDocument {
             issued_at: document.issued_at(),
             issuer_principal: document.issuer_principal().cloned(),
             interoperability_profile: document.interoperability_profile().cloned(),
+            signature: CompactString::from(document.signature()),
         })
     }
 }
@@ -409,7 +424,7 @@ fn raw_audience_entry(entry: &ValidatedAudienceEntry) -> RawAudienceEntry {
     RawAudienceEntry::new(
         entry.authority_id().to_string(),
         raw_scope(entry.scope()),
-        entry.principal_scope().map(raw_scope),
+        Some(raw_scope(entry.principal_scope())),
     )
 }
 
@@ -466,6 +481,7 @@ fn raw_principal(principal: &ValidatedPrincipal) -> RawPrincipal {
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
+    use compact_str::CompactString;
     use trustgrant_document::RawTrustGrantDocument;
     use trustgrant_document::ValidatedTrustGrantDocument;
     use trustgrant_domain::{GrantLineage, SupersessionPolicy};
@@ -521,6 +537,7 @@ mod tests {
             issued_at: document.issued_at(),
             issuer_principal: document.issuer_principal().cloned(),
             interoperability_profile: document.interoperability_profile().cloned(),
+            signature: CompactString::from(document.signature()),
         })
     }
 

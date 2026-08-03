@@ -4,13 +4,19 @@ use libfuzzer_sys::fuzz_target;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef, EvaluationEngine,
-    EvaluationRequest, MutationRequest, OwnershipProofKind, OwnershipVerificationRecord,
-    ProofFinality, RawTrustGrantDocument, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
-    RevocationStatus, SignatureProfile, ValidatedTrustGrantDocument, VerificationMetadata,
-    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord, CustomOperationName,
+    DelegatedPrincipalRef, EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor,
+    IntentId, MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
+    RawTrustGrantDocument, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
+    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, ValidatedTrustGrantDocument, VerificationMetadata, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrant,
 };
+
+/// A valid 32-byte ed25519 public key (01..=20) — placeholder keys fail the
+/// base64 length validation and dead-end the target before any mutation logic
+/// runs.
+const VALID_ED25519_KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
 
 // Helper: build a VerifiedTrustGrant from fuzzer data
 fn build_grant(data: &[u8]) -> Option<VerifiedTrustGrant> {
@@ -23,7 +29,7 @@ fn build_grant(data: &[u8]) -> Option<VerifiedTrustGrant> {
     let key_record = AuthorityKeyRecord::new(
         raw.key_id.as_str(),
         "ed25519",
-        "base64-fuzz",
+        VALID_ED25519_KEY,
         raw.issued_at,
         not_after,
     )
@@ -78,6 +84,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
+    let Some(grant) = build_grant(data) else {
+        return;
+    };
+
     // Build a request from fuzzer-derived operation name
     let op_name_bytes: String = data
         .iter()
@@ -105,9 +115,20 @@ fuzz_target!(|data: &[u8]| {
         Err(_) => return,
     };
 
+    // Use a TYPED ResourceRef so MutationRequest::try_from succeeds and the
+    // request reaches the executor's evaluation/apply boundary.
+    let typed_resource = match ResourceRef::new_typed(
+        AuthorityId::new("https://issuer.example.com").unwrap(),
+        "item",
+        "res-1",
+    ) {
+        Ok(r) => r.with_expected_version(1),
+        Err(_) => return,
+    };
+
     let request = match EvaluationRequest::new(
         RequestedOperation::Custom(custom_op),
-        ResourceBinding::Existing(ResourceRef::new(target.clone(), "res-1".to_string())),
+        ResourceBinding::Existing(typed_resource),
         target.clone(),
         target.clone(),
         resource,
@@ -116,17 +137,47 @@ fuzz_target!(|data: &[u8]| {
         Ok(r) => r,
         Err(_) => return,
     };
+    let request = request
+        .with_intent_id(IntentId::generate())
+        .verify_selectors();
 
-    // Try converting to MutationRequest — may fail (that's fine, we test no panics)
-    if let Ok(mutation) = MutationRequest::try_from(request) {
-        // Builder methods must never panic
-        let mutation = mutation.with_actor(target);
-        let mutation = mutation.with_envelope_expiry(Utc::now() + Duration::hours(1));
+    // MutationRequest::try_from must now succeed (intent id + typed binding).
+    let Ok(mutation) = MutationRequest::try_from(request) else {
+        return;
+    };
 
-        // Try authorize_mutation if we have a grant
-        if let Some(grant) = build_grant(data) {
-            let engine = EvaluationEngine::new();
-            let _authorization = engine.authorize_mutation(&grant, &mutation);
-        }
+    // Envelope/actor paths through the PUBLIC authorize_mutation boundary.
+    let engine = EvaluationEngine::new();
+
+    // Missing actor → error, never panic.
+    let _ = engine.authorize_mutation(&grant, &mutation);
+
+    // Missing envelope expiry → error, never panic.
+    let with_actor = mutation.clone().with_actor(target.clone());
+    let _ = engine.authorize_mutation(&grant, &with_actor);
+
+    // Expired envelope → error, never panic.
+    let expired = with_actor
+        .clone()
+        .with_envelope_expiry(Utc::now() - Duration::hours(1));
+    let _ = engine.authorize_mutation(&grant, &expired);
+
+    // Complete mutation (actor + future envelope) evaluates normally.
+    let complete = with_actor.with_envelope_expiry(Utc::now() + Duration::hours(1));
+    let _ = engine.authorize_mutation(&grant, &complete);
+
+    // Drive the reference executor too, so authorize_and_execute's envelope
+    // checks and apply boundary are exercised without panicking.
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    if let Ok(registered) = ResourceRef::new_typed(
+        AuthorityId::new("https://issuer.example.com").unwrap(),
+        "item",
+        "res-1",
+    ) {
+        let _ = executor.register_resource(&registered, 1);
     }
+    // Missing actor/envelope paths must error, not panic.
+    let _ = executor.authorize_and_execute(&grant, mutation, |_, _| Ok(()));
+    let _ = executor.authorize_and_execute(&grant, expired, |_, _| Ok(()));
+    let _ = executor.authorize_and_execute(&grant, complete, |_, _| Ok(()));
 });

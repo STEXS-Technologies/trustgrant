@@ -150,7 +150,8 @@ impl SelectorContext {
     /// `max_per_user` by re-presenting the same principal under different
     /// kind spellings. Selector *values* are left as-is (actor names and
     /// user-defined values are identity).
-    pub(crate) fn stable_key(&self) -> String {
+    #[must_use]
+    pub fn stable_key(&self) -> String {
         let mut entries: Vec<(&str, Vec<&str>)> = self
             .entries
             .iter()
@@ -651,12 +652,16 @@ impl EvaluationRequest {
 
     /// Re-stamps the evaluation time with the executor's own clock.
     ///
-    /// Mutation executors must call this inside their transaction boundary
+    /// Mutation executors MUST call this inside their transaction boundary
     /// before evaluation so a caller-supplied (possibly backdated)
     /// `evaluated_at` cannot widen the grant's time window or bypass
-    /// revocation freshness checks.
+    /// revocation-freshness checks. This is what
+    /// [`EvaluationEngine::authorize_mutation`](crate::EvaluationEngine::authorize_mutation)
+    /// and the reference executor do internally; adapters that evaluate
+    /// mutation requests directly (instead of routing through
+    /// `authorize_mutation`) must re-stamp here before evaluating.
     #[must_use]
-    pub(crate) const fn with_evaluated_at(mut self, evaluated_at: DateTime<Utc>) -> Self {
+    pub const fn with_evaluated_at(mut self, evaluated_at: DateTime<Utc>) -> Self {
         self.evaluated_at = evaluated_at;
         self
     }

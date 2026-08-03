@@ -1,4 +1,7 @@
 use base64::Engine;
+use base64::alphabet::STANDARD as B64_STANDARD_ALPHABET;
+use base64::engine::general_purpose::GeneralPurpose;
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig};
 use tracing;
 
 use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
@@ -16,6 +19,13 @@ use super::consistency::{
 use super::signature::{SignatureVerificationRequest, SignatureVerifier};
 use super::{VerificationMetadata, VerifiedTrustGrant};
 use trustgrant_domain::CanonicalizationProfile;
+
+/// Tolerant standard-base64 decoder that accepts both padded and unpadded
+/// input (JOSE/JWK interop).
+const TOLERANT_STANDARD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &B64_STANDARD_ALPHABET,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 
 /// The output of a successful verification pipeline.
 ///
@@ -345,21 +355,23 @@ fn requires_revocation_check(document: &ValidatedTrustGrantDocument) -> bool {
 /// Validates that a document signature is well-formed base64 and decodes to
 /// the byte length expected for the resolved signature algorithm.
 ///
-/// The check is fail-closed for known algorithms (`ed25519` → 64 bytes).
+/// The check is fail-closed for known algorithms (`ed25519` → 64 bytes) and is
+/// case-insensitive so that `Ed25519` cannot bypass the length validation.
 /// Unknown algorithms are deferred to the [`SignatureVerifier`] port, whose
-/// contract mandates the same base64 and length validation.
+/// contract mandates the same base64 and length validation. Both padded and
+/// unpadded standard base64 are accepted (JOSE/JWK interop).
 ///
 /// # Errors
 ///
 /// Returns [`TrustGrantError::SignatureVerificationFailed`] when the signature
 /// is not valid base64 or does not decode to the expected length.
 fn validate_signature_encoding(signature: &str, algorithm: &str) -> Result<(), TrustGrantError> {
-    let expected_length = match algorithm {
+    let expected_length = match algorithm.to_ascii_lowercase().as_str() {
         "ed25519" => 64,
         _ => return Ok(()),
     };
 
-    let decoded = base64::engine::general_purpose::STANDARD
+    let decoded = TOLERANT_STANDARD_BASE64
         .decode(signature)
         .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
 
@@ -375,7 +387,7 @@ fn validate_signature_encoding(signature: &str, algorithm: &str) -> Result<(), T
 mod tests {
     use chrono::{TimeZone, Utc};
 
-    use super::VerificationPipeline;
+    use super::{VerificationPipeline, validate_signature_encoding};
     use crate::bundle::{BundleRevocationProof, TrustGrantProofBundle};
     use crate::signature::{SignatureVerificationRequest, SignatureVerifier};
     use crate::{VerificationMetadata, VerificationPosture};
@@ -1305,5 +1317,48 @@ mod tests {
             )
             .unwrap_or_else(|error| panic!("exact fresh_until boundary should succeed: {error}"));
         assert!(!artifacts.canonical_bytes().as_slice().is_empty());
+    }
+
+    // ── signature-encoding validation (V3/V4) ─────────────────────────
+
+    #[test]
+    fn signature_encoding_accepts_valid_ed25519_signature() {
+        let result = validate_signature_encoding(VALID_ED25519_SIGNATURE, "ed25519");
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn signature_encoding_rejects_wrong_length_signature() {
+        // "YWJj" decodes to 3 bytes — not the 64 bytes required for ed25519.
+        let result = validate_signature_encoding("YWJj", "ed25519");
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn signature_encoding_rejects_invalid_base64() {
+        let result = validate_signature_encoding("not-base64-!!", "ed25519");
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn signature_encoding_is_case_insensitive_on_algorithm() {
+        // "Ed25519" must receive the same 64-byte length validation as
+        // "ed25519" so mixed-case declarations cannot bypass the check.
+        let valid = validate_signature_encoding(VALID_ED25519_SIGNATURE, "Ed25519");
+        assert_eq!(valid, Ok(()));
+
+        let wrong_length = validate_signature_encoding("YWJj", "Ed25519");
+        assert_eq!(
+            wrong_length,
+            Err(TrustGrantError::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn signature_encoding_accepts_unpadded_base64() {
+        // Unpadded base64 of the same 64-byte value must be accepted.
+        let unpadded = VALID_ED25519_SIGNATURE.trim_end_matches('=');
+        let result = validate_signature_encoding(unpadded, "ed25519");
+        assert_eq!(result, Ok(()));
     }
 }

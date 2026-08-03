@@ -37,11 +37,14 @@ impl AuthorityDiscoverySource for FuzzDiscoverySource {
             return Err(TrustGrantError::IssuerPrincipalMismatch);
         }
 
-        // Use a wide validity window that covers any reasonable timestamp.
+        // Use a wide validity window that covers any reasonable timestamp,
+        // and a valid 32-byte ed25519 public key (01..=20) — placeholder keys
+        // fail the base64 length validation and dead-end the target before
+        // any verification logic runs.
         let key_record = AuthorityKeyRecord::new(
             key_id.as_str().to_owned(),
             "ed25519",
-            "public-key-material",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             fixed_timestamp(2020, 1, 1, 0, 0, 0),
             fixed_timestamp(2030, 1, 1, 0, 0, 0),
         )?;

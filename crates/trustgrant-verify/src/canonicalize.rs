@@ -84,12 +84,15 @@ fn write_trustgrant_document(
     )?;
     write_bytes(writer, b",")?;
     write_json_string_field(writer, "grant_series_id", &raw_document.grant_series_id)?;
-    write_bytes(writer, b",")?;
-    write_interoperability_profile_field(
-        writer,
-        "interoperability_profile",
-        raw_document.interoperability_profile.as_ref(),
-    )?;
+    // RFC 8785 canonicalizes exactly the members present in the wire
+    // document. The wire format omits `interoperability_profile` when the
+    // grant does not declare one, so profile-less documents must NOT emit a
+    // null field here — that would diverge from strict JCS and from the
+    // pre-fix canonical form.
+    if let Some(profile) = raw_document.interoperability_profile.as_ref() {
+        write_bytes(writer, b",")?;
+        write_interoperability_profile_field(writer, "interoperability_profile", profile)?;
+    }
     write_bytes(writer, b",")?;
     write_datetime_field(writer, "issued_at", raw_document.issued_at)?;
     write_bytes(writer, b",")?;
@@ -430,13 +433,9 @@ fn write_revocation_field(
 fn write_interoperability_profile_field(
     writer: &mut Vec<u8>,
     field_name: &str,
-    profile: Option<&InteroperabilityProfile>,
+    profile: &InteroperabilityProfile,
 ) -> Result<(), TrustGrantError> {
     write_field_name(writer, field_name)?;
-
-    let Some(profile) = profile else {
-        return write_null(writer);
-    };
 
     // JCS order: "name" before "version"
     write_bytes(writer, b"{")?;
@@ -681,14 +680,6 @@ mod tests {
 
         object.remove("signature");
 
-        // The v0 canonical form always carries `interoperability_profile`
-        // (null when the grant does not declare one). serde skips the field
-        // when it is `None`, so restore it in the oracle to match the wire
-        // canonicalization contract.
-        if !object.contains_key("interoperability_profile") {
-            object.insert("interoperability_profile".to_owned(), Value::Null);
-        }
-
         serde_jcs::to_vec(&Value::Object(object.clone()))
             .map_err(|_error| trustgrant_error::TrustGrantError::CanonicalizationFailure)
     }
@@ -747,8 +738,10 @@ mod tests {
     }
 
     /// Verifies that `"field": null` and an entirely absent field produce the
-    /// same canonical bytes. serde treats both as `Option::None`, so the
-    /// canonicalizer should emit `null` for both paths.
+    /// same canonical bytes for the optional fields that are always emitted
+    /// with an explicit `null`. `interoperability_profile` is different: it is
+    /// only present on the wire when a profile is declared, so it is omitted
+    /// entirely for `None` (see `canonicalization_omits_profile_for_absent`).
     #[test]
     fn canonicalization_null_vs_absent_fields_are_identical() {
         // Grant A: explicit nulls for optional fields
@@ -946,10 +939,12 @@ mod tests {
         assert_matches_oracle(&without_profile);
     }
 
-    /// A `None` profile must still be emitted as an explicit `null` so the
-    /// canonical form is position-stable across grants.
+    /// A `None` profile is omitted entirely from the canonical form — matching
+    /// strict RFC 8785, which canonicalizes exactly the members present, and
+    /// keeping profile-less documents byte-identical to the pre-fix canonical
+    /// form.
     #[test]
-    fn canonicalization_emits_null_profile_for_absent_profile() {
+    fn canonicalization_omits_profile_for_absent_profile() {
         let raw_document = parse_document("sig-a");
         let bytes = canonicalize_trustgrant(&raw_document, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
@@ -957,9 +952,13 @@ mod tests {
             .unwrap_or_else(|error| panic!("canonical bytes should be valid UTF-8 JSON: {error}"));
 
         assert!(
-            serialized.contains("\"interoperability_profile\":null"),
-            "absent profile must canonicalize to explicit null, got: {serialized}"
+            !serialized.contains("interoperability_profile"),
+            "absent profile must be omitted from canonical bytes, got: {serialized}"
         );
+
+        // The natural serde_jcs serialization (which skips the absent field)
+        // must agree without any patching.
+        assert_matches_oracle(&raw_document);
     }
 
     // ── Lines 578-584: write_json_string escape characters ──────────────

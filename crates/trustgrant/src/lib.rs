@@ -49,8 +49,9 @@ pub use evaluate::{
     AtomicExecutionResult, AtomicInventoryExecutor, EvaluationDecision, EvaluationDenyReason,
     EvaluationEngine, EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor,
     InMemoryExecutionError, InMemoryExecutionTransaction, IntentId, MAX_AUDIT_LOG_LENGTH,
-    MintContext, MutationAuthorization, MutationRequest, RequestedCapability, RequestedOperation,
-    ResourceBinding, ResourceContext, ResourceRef, SelectorContext, TemplateRef,
+    MAX_PROCESSED_LENGTH, MintContext, MutationAuthorization, MutationAuthorizationError,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, SelectorContext, TemplateRef,
 };
 pub use issue::{TrustGrantDraft, TrustGrantDraftAuthorities};
 pub use ownership::{

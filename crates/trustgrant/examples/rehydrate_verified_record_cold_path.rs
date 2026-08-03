@@ -2,15 +2,28 @@ use std::hint::black_box;
 use std::num::ParseIntError;
 use std::process::ExitCode;
 
+use base64::Engine as _;
 use chrono::{TimeZone, Utc};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use thiserror::Error;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, DelegatedPrincipalRef, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, ResolvedSignerBinding, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureVerificationRequest, SignatureVerifier,
-    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrantRecord,
+    AuthorityId, AuthorityKeyRecord, CanonicalizationProfile, DelegatedPrincipalRef,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
+    ResolvedSignerBinding, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
+
+/// Deterministic ed25519 signing key used to produce the real signature for
+/// the fixture document. A fixed seed keeps the example reproducible.
+fn signing_key() -> SigningKey {
+    SigningKey::from_bytes(&[7u8; 32])
+}
+
+fn verifying_key() -> VerifyingKey {
+    signing_key().verifying_key()
+}
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
@@ -25,12 +38,12 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"root-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -44,23 +57,24 @@ enum RehydrateVerifiedRecordError {
     InvalidFixtureTimestamp,
 }
 
-#[derive(Debug, Default)]
-struct ExampleSignatureVerifier;
+#[derive(Debug)]
+struct ExampleSignatureVerifier {
+    verifying_key: VerifyingKey,
+}
 
 impl SignatureVerifier for ExampleSignatureVerifier {
     fn verify_signature(
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        let has_payload = !request.canonical_bytes().is_empty();
-        let matches_signature =
-            request.key_id().as_str() == "root-key-1" && request.signature() == "base64-signature";
-
-        if has_payload && matches_signature {
-            Ok(())
-        } else {
-            Err(TrustGrantError::SignatureVerificationFailed)
-        }
+        let sig_bytes = base64::engine::general_purpose::STANDARD
+            .decode(request.signature())
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        let signature = Signature::from_slice(&sig_bytes)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        self.verifying_key
+            .verify_strict(request.canonical_bytes(), &signature)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)
     }
 }
 
@@ -79,10 +93,22 @@ fn main() -> ExitCode {
 
 fn run() -> Result<u64, RehydrateVerifiedRecordError> {
     let iterations = parse_iterations(std::env::args().skip(1))?;
+
+    // Sign the fixture document with a real ed25519 key over its canonical
+    // bytes (the canonicalizer excludes the `signature` member).
+    let mut raw = RawTrustGrantDocument::parse_json_str(VALID_TRUSTGRANT_JSON)?;
+    let canonical = canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)?;
+    let signature = signing_key().sign(canonical.as_slice());
+    raw.signature = base64::engine::general_purpose::STANDARD
+        .encode(signature.to_bytes())
+        .into();
+
     let pipeline = VerificationPipeline::new();
-    let verifier = ExampleSignatureVerifier;
+    let verifier = ExampleSignatureVerifier {
+        verifying_key: verifying_key(),
+    };
     let metadata = verification_metadata()?;
-    let artifacts = pipeline.verify_json_str(VALID_TRUSTGRANT_JSON, &verifier, metadata)?;
+    let artifacts = pipeline.verify_raw_document(&raw, &verifier, metadata)?;
     let record = VerifiedTrustGrantRecord::from(artifacts.verified_grant());
 
     let mut rehydrated_count = 0_u64;
@@ -130,11 +156,11 @@ fn signer_binding() -> Result<ResolvedSignerBinding, RehydrateVerifiedRecordErro
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            base64::engine::general_purpose::STANDARD.encode(verifying_key().as_bytes()),
             fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
             fixed_timestamp(2026, 4, 8, 12, 0, 0)?,
         )?,
-        trustgrant::SignatureProfile::new("jcs+ed25519", "RFC8785")?,
+        SignatureProfile::new("jcs+ed25519", "RFC8785")?,
         Some(DelegatedPrincipalRef::new("service", "issuer-worker")?),
     ))
 }

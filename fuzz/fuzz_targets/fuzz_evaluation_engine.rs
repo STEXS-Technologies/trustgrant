@@ -11,12 +11,13 @@ use libfuzzer_sys::fuzz_target;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef, EvaluationEngine,
-    EvaluationRequest, MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
-    RevocationStatus, SignatureProfile, TrustGrantError, ValidatedTrustGrantDocument,
-    VerificationMetadata, VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef,
+    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, IntentId, MintContext,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
+    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
+    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, TrustGrantError, ValidatedTrustGrantDocument, VerificationMetadata,
+    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
 };
 
 fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, TrustGrantError> {
@@ -27,7 +28,10 @@ fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, T
     let key_record = AuthorityKeyRecord::new(
         doc.key_id.as_str(),
         "ed25519",
-        "base64-fuzz-public-key",
+        // A valid 32-byte ed25519 public key (01..=20) — placeholder keys
+        // fail the base64 length validation and dead-end the target before
+        // any evaluation logic runs.
+        "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         doc.issued_at,
         doc.issued_at
             .checked_add_signed(Duration::days(365))
@@ -454,5 +458,23 @@ fuzz_target!(|data: &[u8]| {
         {
             evaluate_and_check(&grant, &request);
         }
+    }
+
+    // Variant 6: C3 verified-selector gate — a request carrying an intent id
+    // (the mutation path) WITHOUT verified selectors must be denied with
+    // UnverifiedSelectors, never panic. With verify_selectors() the same
+    // request evaluates normally.
+    if let Some(request) = build_recognize_request(&raw_for_metadata, evaluated_at) {
+        let intent_id = IntentId::generate();
+        let unverified = request.clone().with_intent_id(intent_id.clone());
+        let outcome = EvaluationEngine::new().evaluate(&grant, &unverified);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::UnverifiedSelectors),
+            "an intent-carrying request with unverified selectors must be denied by the C3 gate"
+        );
+
+        let verified = request.with_intent_id(intent_id).verify_selectors();
+        evaluate_and_check(&grant, &verified);
     }
 });

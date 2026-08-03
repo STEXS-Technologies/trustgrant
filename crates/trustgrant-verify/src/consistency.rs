@@ -1240,6 +1240,7 @@ mod tests {
             issued_at: validated.issued_at(),
             issuer_principal: validated.issuer_principal().cloned(),
             interoperability_profile: validated.interoperability_profile().cloned(),
+            signature: validated.signature().into(),
         };
 
         let normalized = NormalizedTrustGrantDocument::from_parts(parts);

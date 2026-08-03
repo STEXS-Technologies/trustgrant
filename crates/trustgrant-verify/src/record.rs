@@ -1,8 +1,17 @@
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
+use base64::Engine;
+use base64::alphabet::STANDARD as B64_STANDARD_ALPHABET;
+use base64::engine::general_purpose::GeneralPurpose;
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig};
 use chrono::{DateTime, Utc};
+use compact_str::CompactString;
+use ed25519_dalek::{Signature, VerifyingKey};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 use trustgrant_discovery::{
     AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
@@ -15,9 +24,9 @@ use trustgrant_document::{
     ValidatedScope, ValidatedSelector, ValidatedTimeWindow,
 };
 use trustgrant_domain::{
-    AuthorityId, CanonicalizationProfile, GrantLineage, GrantRevision, GrantSeriesId, KeyId,
-    OperationName, OwnershipAuthorityState, PrincipalId, PrincipalKind, ResourceTypeName,
-    SelectorExpression, SelectorKind, SupersessionPolicy, TransitionId, TrustGrantId,
+    AuthorityId, GrantLineage, GrantRevision, GrantSeriesId, KeyId, OperationName,
+    OwnershipAuthorityState, PrincipalId, PrincipalKind, ResourceTypeName, SelectorExpression,
+    SelectorKind, SupersessionPolicy, TransitionId, TrustGrantId,
 };
 use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
 use trustgrant_error::TrustGrantError;
@@ -35,42 +44,127 @@ use super::verified_grant::NormalizedTrustGrantDocumentParts;
 use super::{
     NormalizedTrustGrantDocument, VerificationMetadata, VerificationPosture, VerifiedTrustGrant,
 };
-use sha2::{Digest, Sha256};
 
-const VERIFIED_TRUSTGRANT_RECORD_VERSION: u16 = 2;
+const VERIFIED_TRUSTGRANT_RECORD_VERSION: u16 = 3;
+
+/// Tolerant standard-base64 decoder that accepts both padded and unpadded
+/// input (JOSE/JWK interop).
+const TOLERANT_STANDARD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &B64_STANDARD_ALPHABET,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// A persisted, rehydratable verified TrustGrant record.
 ///
-/// The record stores the normalized document and verification metadata plus a
-/// SHA-256 commitment over the canonical signable bytes computed at
-/// verification time. Rehydration recomputes that commitment over the
-/// reconstructed raw document, so tampering with stored document fields
-/// (`target_scope`, `capabilities`, `revocation`, ...) is detected even
-/// though the raw signature itself is not re-stored. Full cryptographic
-/// re-verification of the grant requires re-running the verification
-/// pipeline.
+/// The record stores the normalized document (including the original wire
+/// `signature`), the verification metadata, and optionally an HMAC-SHA-256
+/// over the full persisted payload (document + metadata + signature).
+///
+/// Integrity on rehydration:
+/// - The ed25519 signature is cryptographically re-verified over the
+///   re-canonicalized document bytes against the stored public key. Because
+///   the signature cannot be forged without the issuer's private key, document
+///   tampering is detected even by a party with write access to storage.
+/// - The metadata (revocation status/freshness, signer binding public key,
+///   posture, verified_at, ...) is covered by the keyed HMAC. The HMAC key is
+///   owned by the verifier/storage layer and is never stored in the record, so
+///   an attacker who can rewrite storage cannot recompute it. Use
+///   [`VerifiedTrustGrantRecord::from_with_integrity_key`] and
+///   [`VerifiedTrustGrantRecord::try_to_verified_grant_with_integrity_key`]
+///   for the fully keyed path.
+///
+/// Records created via [`From<&VerifiedTrustGrant>`] (no key) carry an empty
+/// MAC and are rehydratable only through the cryptographic signature
+/// re-verification path. A keyed record is rejected by the unkeyed API on
+/// purpose: it must be rehydrated with its key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedTrustGrantRecord {
     record_version: u16,
     document: NormalizedTrustGrantDocumentRecord,
     metadata: VerificationMetadataRecord,
-    /// Hex-encoded SHA-256 of the canonical signable bytes over the
-    /// reconstructed raw document at verification time.
+    /// Hex-encoded HMAC-SHA-256 over the full persisted payload (document,
+    /// metadata, and signature) keyed by a secret held outside the record.
+    /// Empty when the record was created without an integrity key.
     #[serde(default)]
-    canonical_bytes_sha256: String,
+    integrity_hmac: String,
 }
 
 impl VerifiedTrustGrantRecord {
+    /// Creates a rehydratable record and protects the full persisted payload
+    /// (document + metadata + signature) with a keyed HMAC-SHA-256.
+    ///
+    /// The caller owns `integrity_key`; it must be retained outside the record
+    /// and supplied again on rehydration via
+    /// [`try_to_verified_grant_with_integrity_key`](Self::try_to_verified_grant_with_integrity_key).
+    #[must_use]
+    pub fn from_with_integrity_key(verified: &VerifiedTrustGrant, integrity_key: &[u8]) -> Self {
+        let record = Self::from(verified);
+        Self {
+            integrity_hmac: record.compute_integrity_hmac(integrity_key),
+            ..record
+        }
+    }
+
     /// Rehydrates one verified TrustGrant from a borrowed persistence record.
+    ///
+    /// This unkeyed path re-verifies the stored ed25519 signature over the
+    /// re-canonicalized document bytes (document integrity) but cannot verify a
+    /// keyed HMAC. Records carrying an `integrity_hmac` are rejected here —
+    /// use [`try_to_verified_grant_with_integrity_key`](Self::try_to_verified_grant_with_integrity_key)
+    /// instead.
     ///
     /// # Errors
     ///
     /// Returns [`TrustGrantError`] when the persisted record cannot be
-    /// converted back into normalized verified state, or when the stored
-    /// canonical-bytes commitment does not match the reconstructed document
-    /// (tamper detection).
+    /// converted back into normalized verified state, when the stored
+    /// signature does not verify against the stored public key over the
+    /// reconstructed canonical bytes, or when a keyed record is rehydrated
+    /// without its integrity key.
     pub fn try_to_verified_grant(&self) -> Result<VerifiedTrustGrant, TrustGrantError> {
+        if !self.integrity_hmac.is_empty() {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "integrity_hmac",
+            ));
+        }
+        self.try_to_verified_grant_inner()
+    }
+
+    /// Rehydrates one verified TrustGrant, additionally verifying the keyed
+    /// HMAC over the full persisted payload (document + metadata + signature).
+    ///
+    /// The stored `integrity_hmac` must match the HMAC recomputed with
+    /// `integrity_key`, otherwise the record is rejected (tamper detection for
+    /// any persisted field, including revocation status and public key).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError`] when the persisted record cannot be
+    /// converted back into normalized verified state, when the stored
+    /// signature does not verify, or when the keyed HMAC does not match.
+    pub fn try_to_verified_grant_with_integrity_key(
+        &self,
+        integrity_key: &[u8],
+    ) -> Result<VerifiedTrustGrant, TrustGrantError> {
+        let stored_mac = hex::decode(&self.integrity_hmac).map_err(|_error| {
+            TrustGrantError::InvalidPersistedVerifiedGrantRecord("integrity_hmac")
+        })?;
+        let mut mac = HmacSha256::new_from_slice(integrity_key).map_err(|_error| {
+            TrustGrantError::InvalidPersistedVerifiedGrantRecord("integrity_hmac")
+        })?;
+        mac.update(&self.integrity_payload());
+        let expected = mac.finalize().into_bytes();
+        if !bool::from(expected.as_slice().ct_eq(&stored_mac)) {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "integrity_hmac",
+            ));
+        }
+        self.try_to_verified_grant_inner()
+    }
+
+    fn try_to_verified_grant_inner(&self) -> Result<VerifiedTrustGrant, TrustGrantError> {
         if self.record_version != VERIFIED_TRUSTGRANT_RECORD_VERSION {
             return Err(
                 TrustGrantError::UnsupportedPersistedVerifiedGrantRecordVersion(
@@ -89,22 +183,7 @@ impl VerifiedTrustGrantRecord {
             canonical_profile_for_rehydrate(verified_grant.metadata().posture()),
         )?;
 
-        // Recompute the commitment over the reconstructed raw document and
-        // reject when it differs from the stored value. This detects tampering
-        // with any persisted document field.
-        let reconstructed_raw = verified_grant
-            .document()
-            .clone()
-            .into_raw_document_for_consistency_check()?;
-        let canonical_bytes = canonicalize_trustgrant(
-            &reconstructed_raw,
-            canonical_profile_for_rehydrate(verified_grant.metadata().posture()),
-        )?;
-        if sha256_hex(canonical_bytes.as_slice()) != self.canonical_bytes_sha256 {
-            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
-                "canonical_bytes_sha256",
-            ));
-        }
+        verify_persisted_signature(&verified_grant, &self.document.signature)?;
 
         Ok(verified_grant)
     }
@@ -115,10 +194,30 @@ impl VerifiedTrustGrantRecord {
     ///
     /// Returns [`TrustGrantError`] when the persisted record cannot be
     /// converted back into normalized verified state, or when the stored
-    /// canonical-bytes commitment does not match the reconstructed document
-    /// (tamper detection).
+    /// signature does not verify.
     pub fn try_into_verified_grant(self) -> Result<VerifiedTrustGrant, TrustGrantError> {
         self.try_to_verified_grant()
+    }
+
+    /// Deterministic byte payload over which the integrity HMAC is computed.
+    /// Length-prefixing keeps the concatenation unambiguous.
+    fn integrity_payload(&self) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let document_bytes = serde_json::to_vec(&self.document).unwrap_or_default();
+        let metadata_bytes = serde_json::to_vec(&self.metadata).unwrap_or_default();
+        extend_length_prefixed(&mut payload, &document_bytes);
+        extend_length_prefixed(&mut payload, &metadata_bytes);
+        extend_length_prefixed(&mut payload, self.document.signature.as_bytes());
+        payload
+    }
+
+    fn compute_integrity_hmac(&self, integrity_key: &[u8]) -> String {
+        let mut mac = match HmacSha256::new_from_slice(integrity_key) {
+            Ok(mac) => mac,
+            Err(_error) => return String::new(),
+        };
+        mac.update(&self.integrity_payload());
+        hex::encode(mac.finalize().into_bytes())
     }
 }
 
@@ -128,32 +227,67 @@ impl From<&VerifiedTrustGrant> for VerifiedTrustGrantRecord {
             record_version: VERIFIED_TRUSTGRANT_RECORD_VERSION,
             document: NormalizedTrustGrantDocumentRecord::from(value.document()),
             metadata: VerificationMetadataRecord::from(value.metadata()),
-            canonical_bytes_sha256: canonical_commitment(value.document()),
+            integrity_hmac: String::new(),
         }
     }
 }
 
-/// Computes the hex-encoded SHA-256 commitment over the canonical signable
-/// bytes of a normalized document.
+/// Re-verifies the persisted ed25519 signature over the re-canonicalized
+/// document bytes against the stored public key.
 ///
-/// When the document cannot be converted back to the v0 wire form (e.g.
-/// `ExplicitRevocationRequired`, which is not representable in v0), the
-/// commitment is empty. Such a record is already rejected on rehydration by
-/// the supersession-policy conversion before the commitment is consulted.
-fn canonical_commitment(document: &NormalizedTrustGrantDocument) -> String {
-    let Ok(reconstructed_raw) = document.clone().into_raw_document_for_consistency_check() else {
-        return String::new();
-    };
-    let Ok(canonical_bytes) =
-        canonicalize_trustgrant(&reconstructed_raw, CanonicalizationProfile::Rfc8785)
-    else {
-        return String::new();
-    };
-    sha256_hex(canonical_bytes.as_slice())
+/// Unknown algorithms cannot be re-verified in-core; their signature
+/// validation is deferred to the `SignatureVerifier` port by contract.
+fn verify_persisted_signature(
+    verified_grant: &VerifiedTrustGrant,
+    stored_signature: &str,
+) -> Result<(), TrustGrantError> {
+    let key_record = verified_grant.metadata().signer_binding().key_record();
+    if !key_record
+        .algorithm()
+        .as_str()
+        .eq_ignore_ascii_case("ed25519")
+    {
+        return Ok(());
+    }
+
+    let reconstructed_raw = verified_grant
+        .document()
+        .clone()
+        .into_raw_document_for_consistency_check()?;
+    let canonical_bytes = canonicalize_trustgrant(
+        &reconstructed_raw,
+        canonical_profile_for_rehydrate(verified_grant.metadata().posture()),
+    )?;
+
+    let public_key_bytes = TOLERANT_STANDARD_BASE64
+        .decode(key_record.public_key().as_str())
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("public_key"))?;
+    let signature_bytes = TOLERANT_STANDARD_BASE64
+        .decode(stored_signature)
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("signature"))?;
+
+    let public_key: &[u8; 32] = public_key_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("public_key"))?;
+    let verifying_key = VerifyingKey::from_bytes(public_key)
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("public_key"))?;
+    let signature: &[u8; 64] = signature_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("signature"))?;
+    let signature = Signature::from_bytes(signature);
+
+    verifying_key
+        .verify_strict(canonical_bytes.as_slice(), &signature)
+        .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("signature"))?;
+
+    Ok(())
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+fn extend_length_prefixed(target: &mut Vec<u8>, bytes: &[u8]) {
+    target.extend_from_slice(&u64::try_from(bytes.len()).unwrap_or_default().to_le_bytes());
+    target.extend_from_slice(bytes);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +312,10 @@ struct NormalizedTrustGrantDocumentRecord {
     issuer_principal: Option<PrincipalRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     interoperability_profile: Option<InteroperabilityProfile>,
+    /// The original wire `signature` string that was verified. Re-verified
+    /// cryptographically on rehydration.
+    #[serde(default)]
+    signature: String,
 }
 
 impl NormalizedTrustGrantDocumentRecord {
@@ -260,7 +398,8 @@ impl NormalizedTrustGrantDocumentRecord {
                 revocation: self
                     .revocation
                     .as_ref()
-                    .map(RevocationPolicyRecord::try_to_validated_revocation),
+                    .map(RevocationPolicyRecord::try_to_validated_revocation)
+                    .transpose()?,
                 issued_at: self.issued_at,
                 issuer_principal: self
                     .issuer_principal
@@ -268,6 +407,7 @@ impl NormalizedTrustGrantDocumentRecord {
                     .map(PrincipalRecord::try_to_validated_principal)
                     .transpose()?,
                 interoperability_profile: self.interoperability_profile.clone(),
+                signature: self.signature.clone().into(),
             },
         ))
     }
@@ -315,6 +455,7 @@ impl From<&NormalizedTrustGrantDocument> for NormalizedTrustGrantDocumentRecord 
             issued_at: value.issued_at(),
             issuer_principal: value.issuer_principal().map(PrincipalRecord::from),
             interoperability_profile: value.interoperability_profile().map(ToOwned::to_owned),
+            signature: value.signature().to_owned(),
         }
     }
 }
@@ -467,13 +608,21 @@ impl AudienceEntryRecord {
         &self,
         scope_name: &'static str,
     ) -> Result<ValidatedAudienceEntry, TrustGrantError> {
+        // Principal scopes are mandatory in the validated model: an entry
+        // without one would silently grant the audience full principal
+        // latitude. A persisted record missing the principal scope is corrupt.
+        let principal_scope = self
+            .principal_scope
+            .as_ref()
+            .map(|scope| scope.try_to_validated_scope(scope_name))
+            .transpose()?
+            .ok_or(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "principal_scope",
+            ))?;
         Ok(ValidatedAudienceEntry::new(
             AuthorityId::new(self.authority_id.clone())?,
             self.scope.try_to_validated_scope(scope_name)?,
-            self.principal_scope
-                .as_ref()
-                .map(|scope| scope.try_to_validated_scope(scope_name))
-                .transpose()?,
+            principal_scope,
         ))
     }
 }
@@ -483,7 +632,7 @@ impl From<&ValidatedAudienceEntry> for AudienceEntryRecord {
         Self {
             authority_id: value.authority_id().to_string(),
             scope: ScopeRecord::from(value.scope()),
-            principal_scope: value.principal_scope().map(ScopeRecord::from),
+            principal_scope: Some(ScopeRecord::from(value.principal_scope())),
         }
     }
 }
@@ -687,9 +836,10 @@ struct RevocationPolicyRecord {
 }
 
 impl RevocationPolicyRecord {
-    fn try_to_validated_revocation(&self) -> ValidatedRevocation {
-        ValidatedRevocation::new(self.revocable, self.revocation_endpoint.clone().into())
-            .with_post_revocation_effect(self.post_revocation_effect)
+    fn try_to_validated_revocation(&self) -> Result<ValidatedRevocation, TrustGrantError> {
+        let endpoint: CompactString = self.revocation_endpoint.clone().into();
+        ValidatedRevocation::new(self.revocable, endpoint)
+            .map(|revocation| revocation.with_post_revocation_effect(self.post_revocation_effect))
     }
 }
 
@@ -952,11 +1102,16 @@ impl PrincipalRecord {
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
+    use base64::Engine;
     use chrono::{TimeZone, Utc};
+    use ed25519_dalek::{Signer, SigningKey};
     use serde_json::Value;
 
     use super::VerifiedTrustGrantRecord;
-    use crate::{VerificationMetadata, VerificationPosture, VerifiedTrustGrant};
+    use crate::canonicalize::canonicalize_trustgrant;
+    use crate::{
+        CanonicalizationProfile, VerificationMetadata, VerificationPosture, VerifiedTrustGrant,
+    };
     use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
     use trustgrant_document::RawTrustGrantDocument;
     use trustgrant_document::ValidatedTrustGrantDocument;
@@ -971,6 +1126,9 @@ mod tests {
         VerifiedRevocationState,
     };
 
+    /// Builds a verified grant whose document is signed with a real ed25519
+    /// keypair, so persisted records can be cryptographically re-verified on
+    /// rehydration.
     fn verified_grant() -> VerifiedTrustGrant {
         let json = r#"{
             "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
@@ -989,10 +1147,22 @@ mod tests {
             "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
             "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
             "issued_at":"2026-04-07T12:00:00Z",
-            "signature":"base64-signature"
+            "signature":"placeholder"
         }"#;
-        let raw = RawTrustGrantDocument::parse_json_str(json)
+        let mut raw = RawTrustGrantDocument::parse_json_str(json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+
+        // Deterministic keypair: no randomness needed in tests.
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+
+        let canonical = canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
+        let signature = signing_key.sign(canonical.as_slice());
+        raw.signature = base64::engine::general_purpose::STANDARD
+            .encode(signature.to_bytes())
+            .into();
+
         let validated = ValidatedTrustGrantDocument::try_from(raw)
             .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
 
@@ -1009,7 +1179,7 @@ mod tests {
                     AuthorityKeyRecord::new(
                         "root-key-1",
                         "ed25519",
-                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                        base64::engine::general_purpose::STANDARD.encode(verifying_key.to_bytes()),
                         Utc.with_ymd_and_hms(2026, 4, 8, 12, 0, 0)
                             .single()
                             .unwrap_or_else(|| panic!("timestamp should be valid")),
@@ -1286,7 +1456,8 @@ mod tests {
             .as_object_mut()
             .unwrap_or_else(|| panic!("record should serialize to object"));
         // The record uses deny_unknown_fields, so adding a "signature" field
-        // to the top level should be rejected at deserialization time.
+        // to the top level (the document signature lives under `document`)
+        // should be rejected at deserialization time.
         object.insert(
             "signature".to_owned(),
             Value::String("tampered-signature".to_owned()),
@@ -1300,8 +1471,8 @@ mod tests {
     }
 
     /// Serializes a verified grant, tampers with a document field in the
-    /// persisted JSON, and asserts that rehydration detects the tampering
-    /// via the canonical-bytes commitment.
+    /// persisted JSON, and asserts that rehydration detects the tampering via
+    /// cryptographic signature re-verification.
     fn assert_rehydration_rejects_tampered_document_field(
         field_path: &[&str],
         tampered_value: Value,
@@ -1328,7 +1499,7 @@ mod tests {
         assert_eq!(
             tampered.try_into_verified_grant(),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
-                "canonical_bytes_sha256"
+                "signature"
             ))
         );
     }
@@ -1336,8 +1507,8 @@ mod tests {
     #[test]
     fn verified_record_rejects_tampered_target_scope() {
         // Adding a deny selector keeps the document structurally valid but
-        // changes the canonical bytes, so rehydration must detect the
-        // tampering through the commitment.
+        // changes the canonical bytes, so the stored signature no longer
+        // verifies over the reconstructed document.
         assert_rehydration_rejects_tampered_document_field(
             &["document", "target_scope", "deny"],
             serde_json::json!([
@@ -1361,9 +1532,8 @@ mod tests {
 
     #[test]
     fn verified_record_rejects_tampered_revocation_policy() {
-        // Tampering with the revocation endpoint keeps the record internally
-        // consistent but changes the canonical bytes, so rehydration must
-        // detect it through the commitment.
+        // Tampering with the revocation endpoint changes the canonical bytes,
+        // so the stored signature no longer verifies.
         assert_rehydration_rejects_tampered_document_field(
             &["document", "revocation", "revocation_endpoint"],
             Value::String("https://tampered.example.com/revocation".to_owned()),
@@ -1371,9 +1541,17 @@ mod tests {
     }
 
     #[test]
-    fn verified_record_commitment_round_trips() {
-        // The stored SHA-256 commitment must match the hash recomputed over
-        // the reconstructed canonical document on rehydration.
+    fn verified_record_rejects_tampered_document_signature() {
+        assert_rehydration_rejects_tampered_document_field(
+            &["document", "signature"],
+            Value::String("tampered-signature-value".to_owned()),
+        );
+    }
+
+    #[test]
+    fn verified_record_signature_round_trips() {
+        // The original signature must survive serialize → rehydrate, and the
+        // rehydrated document must carry the same signature that was verified.
         let record = VerifiedTrustGrantRecord::from(&verified_grant());
         let reparsed = serde_json::from_value::<VerifiedTrustGrantRecord>(
             serde_json::to_value(&record)
@@ -1384,11 +1562,123 @@ mod tests {
         let rehydrated = reparsed
             .try_into_verified_grant()
             .unwrap_or_else(|error| panic!("record should rehydrate: {error}"));
-        let re_serialized = VerifiedTrustGrantRecord::from(&rehydrated);
 
         assert_eq!(
-            re_serialized.canonical_bytes_sha256, record.canonical_bytes_sha256,
-            "commitment must round-trip across serialize/rehydrate"
+            rehydrated.document().signature(),
+            record.document.signature,
+            "original signature must survive the persistence round-trip"
+        );
+    }
+
+    // ── keyed integrity-HMAC path ─────────────────────────────────────
+
+    /// Serializes a verified grant, tampers with a persisted field (document
+    /// or metadata), and asserts that the keyed rehydration path detects the
+    /// tampering via the HMAC.
+    fn assert_keyed_rehydration_rejects_tampered_field(field_path: &[&str], tampered_value: Value) {
+        let integrity_key = b"test-integrity-key";
+        let record =
+            VerifiedTrustGrantRecord::from_with_integrity_key(&verified_grant(), integrity_key);
+        let mut json = serde_json::to_value(&record)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        let mut cursor = json
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"));
+        let (last_field, parent_path) = field_path
+            .split_last()
+            .unwrap_or_else(|| panic!("field path must not be empty"));
+        for field in parent_path {
+            cursor = cursor
+                .get_mut(*field)
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("record field `{field}` should be an object"));
+        }
+        cursor.insert((*last_field).to_owned(), tampered_value);
+
+        let tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(integrity_key),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "integrity_hmac"
+            ))
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rejects_tampered_revocation_status() {
+        // Flipping the stored revocation status to "revoked" must be detected
+        // by the keyed HMAC even though the document signature still verifies.
+        assert_keyed_rehydration_rejects_tampered_field(
+            &["metadata", "revocation", "checked", "status"],
+            Value::String("revoked".to_owned()),
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rejects_tampered_public_key() {
+        // Replacing the stored public key must be detected by the keyed HMAC.
+        assert_keyed_rehydration_rejects_tampered_field(
+            &["metadata", "signer_binding", "key_record", "public_key"],
+            Value::String("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned()),
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rejects_tampered_verified_at() {
+        assert_keyed_rehydration_rejects_tampered_field(
+            &["metadata", "verified_at"],
+            Value::String("2030-01-01T00:00:00Z".to_owned()),
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rejects_tampered_document_field() {
+        assert_keyed_rehydration_rejects_tampered_field(
+            &["document", "capabilities", "mint"],
+            Value::Bool(true),
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rehydration_succeeds_with_correct_key() {
+        let integrity_key = b"test-integrity-key";
+        let verified = verified_grant();
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(&verified, integrity_key);
+
+        let rehydrated = record
+            .try_to_verified_grant_with_integrity_key(integrity_key)
+            .unwrap_or_else(|error| panic!("keyed rehydration should succeed: {error}"));
+
+        assert_eq!(rehydrated.lineage(), verified.lineage());
+    }
+
+    #[test]
+    fn verified_record_keyed_rehydration_rejects_wrong_key() {
+        let record =
+            VerifiedTrustGrantRecord::from_with_integrity_key(&verified_grant(), b"right-key");
+
+        assert_eq!(
+            record.try_to_verified_grant_with_integrity_key(b"wrong-key"),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "integrity_hmac"
+            ))
+        );
+    }
+
+    #[test]
+    fn verified_record_keyed_rejected_by_unkeyed_rehydration() {
+        // A keyed record must not be rehydratable through the unkeyed API:
+        // failing closed prevents downgrade attacks that strip the MAC.
+        let record =
+            VerifiedTrustGrantRecord::from_with_integrity_key(&verified_grant(), b"right-key");
+
+        assert_eq!(
+            record.try_to_verified_grant(),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "integrity_hmac"
+            ))
         );
     }
 

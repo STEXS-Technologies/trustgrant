@@ -10,6 +10,17 @@ use trustgrant_error::limits::{
     MAX_SIGNATURE_PROFILE_FORMAT_BYTES, ensure_string_limit,
 };
 
+use base64::alphabet::STANDARD as B64_STANDARD_ALPHABET;
+use base64::engine::general_purpose::GeneralPurpose;
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig};
+
+/// Tolerant standard-base64 decoder that accepts both padded and unpadded
+/// input (JOSE/JWK interop).
+const TOLERANT_STANDARD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &B64_STANDARD_ALPHABET,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
 /// A validated signature algorithm name (e.g. `ed25519`, `ecdsa-p256`).
 ///
 /// Algorithm names are non-empty token strings with no whitespace or
@@ -77,7 +88,8 @@ impl PublicKeyMaterial {
         let normalized =
             normalize_non_empty("public_key", &value, MAX_PUBLIC_KEY_MATERIAL_BYTES)?.to_owned();
 
-        base64::engine::general_purpose::STANDARD
+        // Accept padded and unpadded standard base64 (JOSE/JWK interop).
+        TOLERANT_STANDARD_BASE64
             .decode(normalized.as_str())
             .map_err(|_error| TrustGrantError::InvalidDiscoveryDocument)?;
 
@@ -264,13 +276,15 @@ impl AuthorityKeyRecord {
         // Fail closed on public-key material whose decoded length does not
         // match the resolved algorithm. Unknown algorithms are deferred to
         // the `SignatureVerifier` port, whose contract mandates the same
-        // validation.
-        let expected_length = match algorithm.as_str() {
+        // validation. Algorithm names are matched case-insensitively so that
+        // `Ed25519` cannot bypass the length check.
+        let algorithm_lower = algorithm.as_str().to_ascii_lowercase();
+        let expected_length = match algorithm_lower.as_str() {
             "ed25519" => Some(32),
             _ => None,
         };
         if let Some(expected_length) = expected_length {
-            let decoded = base64::engine::general_purpose::STANDARD
+            let decoded = TOLERANT_STANDARD_BASE64
                 .decode(public_key.as_str())
                 .map_err(|_error| TrustGrantError::InvalidDiscoveryDocument)?;
             if decoded.len() != expected_length {
@@ -713,15 +727,18 @@ mod tests {
     }
 
     #[test]
-    fn public_key_material_rejects_unpadded_base64() {
-        // The wire format uses padded standard base64.
-        let result = PublicKeyMaterial::new("YWJjMTIz");
-        assert!(result.is_ok());
-        let unpadded_result = PublicKeyMaterial::new("YWJjMTI");
-        assert!(matches!(
-            unpadded_result,
-            Err(TrustGrantError::InvalidDiscoveryDocument)
-        ));
+    fn public_key_material_accepts_padded_and_unpadded_base64() {
+        // Padded standard base64.
+        let padded = PublicKeyMaterial::new("YWJjMTIz");
+        assert!(padded.is_ok());
+
+        // Unpadded standard base64 (JOSE/JWK interop).
+        let unpadded = PublicKeyMaterial::new("YWJjMTI");
+        assert!(
+            unpadded.is_ok(),
+            "unpadded base64 must be accepted: {:?}",
+            unpadded.err()
+        );
     }
 
     #[test]
@@ -750,6 +767,54 @@ mod tests {
             result.is_ok(),
             "32-byte base64 key should be accepted: {:?}",
             result.err()
+        );
+    }
+
+    #[test]
+    fn authority_key_record_accepts_unpadded_base64_public_key() {
+        // Unpadded base64 of 32 bytes must decode and pass the length check.
+        let result = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+        assert!(
+            result.is_ok(),
+            "unpadded 32-byte base64 key should be accepted: {:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn authority_key_record_applies_length_check_case_insensitively() {
+        // Algorithm names must be matched case-insensitively so `Ed25519`
+        // cannot bypass the 32-byte public-key length validation.
+        let valid = AuthorityKeyRecord::new(
+            "root-key-1",
+            "Ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+        assert!(
+            valid.is_ok(),
+            "`Ed25519` with a 32-byte key should be accepted: {:?}",
+            valid.err()
+        );
+
+        let wrong_length = AuthorityKeyRecord::new(
+            "root-key-1",
+            "Ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAA==",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+        assert_eq!(
+            wrong_length,
+            Err(TrustGrantError::InvalidDiscoveryDocument),
+            "`Ed25519` with a 16-byte key must still be rejected"
         );
     }
 

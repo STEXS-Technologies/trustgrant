@@ -176,6 +176,13 @@ case-insensitively. Other selector kinds continue to be exact-case tokens. This 
 deliberate design choice to prevent common casing mistakes in the built-in kinds while
 keeping the open kind space case-sensitive by default.
 
+For `authority`-kind selectors (and the `authority_id` alias), every selector
+value MUST be a valid authority identifier. Values are case-normalized through
+the same authority normalization applied to `authority_id`/`issuer_authority`
+(scheme and, for http(s), host lowercased), and reject strings that are not
+authority identifiers. Expression arguments on `authority`-kind selectors are
+normalized the same way.
+
 ### 2.3 TrustGrant
 
 A TrustGrant is a signed delegation certificate.
@@ -368,6 +375,18 @@ Canonical JSON form:
       "scope": {
         "all": true,
         "allow": null,
+        "deny": null
+      },
+      "principal_scope": {
+        "all": false,
+        "allow": [
+          {
+            "kind": "actor",
+            "all": false,
+            "values": ["alice"],
+            "expressions": null
+          }
+        ],
         "deny": null
       }
     }
@@ -717,15 +736,27 @@ v1 hardening direction:
 Audience defines where resources may be used and recognized.
 
 Audience is an array of authority-based scopes.
-Each audience entry may also include a `principal_scope` that further restricts usage
-inside that authority.
+Each audience entry MUST include a `principal_scope` that further restricts usage
+inside that authority; an entry without one is rejected at issuance and at
+verification.
 
 Canonical structure:
 
 ```json
 {
   "authority_id": "https://consumer.example.com",
-  "principal_scope": null,
+  "principal_scope": {
+    "all": false,
+    "allow": [
+      {
+        "kind": "actor",
+        "all": false,
+        "values": ["alice"],
+        "expressions": null
+      }
+    ],
+    "deny": null
+  },
   "scope": {
     "all": true,
     "allow": null,
@@ -751,8 +782,7 @@ affecting others.
 Semantics:
 
 - `authority_id` must match the current verifying authority
-- if `principal_scope` is null, the entry applies to the entire authority
-- if `principal_scope` is non-null, the caller principal must match it using the
+- `principal_scope` is mandatory; the caller principal must match it using the
   standard allow/deny model
 - `principal_scope` restricts audience usage, it does not grant capabilities
 
@@ -903,7 +933,8 @@ When evaluating a `VerifiedTrustGrant` for a target and a resource:
    Section 6.1
 9. **Check audience** — reject if the audience's `authority_id` does not match
    any audience entry, or if the audience deny/allow selectors do not match.
-   Check `principal_scope` if present.
+   The matching entry's mandatory `principal_scope` must also match the
+   caller principal.
 10. **Check minting constraints** — if minting is requested, reject if
     `max_total` or `max_per_user` limits are exceeded, or if mint context is
     missing

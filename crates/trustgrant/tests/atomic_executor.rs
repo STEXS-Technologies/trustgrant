@@ -1287,19 +1287,33 @@ fn per_user_mint_cap_is_shared_across_case_variant_kinds() {
 }
 
 // ---------------------------------------------------------------------------
-// C7: negative intents short-circuit; audit log is bounded
+// C7/E4: denied intents are re-evaluated; audit log is bounded
 // ---------------------------------------------------------------------------
 
 #[test]
-fn repeated_denied_intent_short_circuits() {
-    let grant = verified_grant(true, 1);
+fn repeated_denied_intent_is_re_evaluated() {
+    // A denied intent is NOT recorded in the executor's idempotency store:
+    // the denial may be transient, so retrying the same intent must
+    // re-evaluate and return a fresh Denied decision instead of
+    // short-circuiting to Duplicate.
+    let grant = verified_grant(true, 0);
     let mut executor = InMemoryAtomicInventoryExecutor::new();
 
+    // Every mint against max_total=0 is denied.
     let first = executor
         .authorize_and_execute(&grant, mint_mutation("repeat-deny-1"), |_, _| Ok(()))
         .unwrap_or_else(|e| panic!("first mint should not error: {e}"));
-    assert!(matches!(first, AtomicExecutionResult::Applied { .. }));
+    assert!(
+        matches!(
+            first,
+            AtomicExecutionResult::Denied { ref authorization }
+                if authorization.outcome().decision().deny_reason()
+                    == Some(EvaluationDenyReason::MintTotalLimitReached)
+        ),
+        "a mint against max_total=0 must be denied: {first:?}"
+    );
 
+    // A DIFFERENT intent is also denied — re-evaluated, not Duplicate.
     let second = executor
         .authorize_and_execute(&grant, mint_mutation("repeat-deny-2"), |_, _| Ok(()))
         .unwrap_or_else(|e| panic!("second mint should not error: {e}"));
@@ -1310,26 +1324,23 @@ fn repeated_denied_intent_short_circuits() {
                 if authorization.outcome().decision().deny_reason()
                     == Some(EvaluationDenyReason::MintTotalLimitReached)
         ),
-        "quota-exceeding mint should be denied: {second:?}"
+        "a second denied intent must be re-evaluated, not Duplicate: {second:?}"
     );
 
+    // Repeating the SAME denied intent re-evaluates and returns Denied again —
+    // denied intents are not deduplicated.
     let third = executor
         .authorize_and_execute(&grant, mint_mutation("repeat-deny-2"), |_, _| Ok(()))
         .unwrap_or_else(|e| panic!("repeat should not error: {e}"));
-    match third {
-        AtomicExecutionResult::Duplicate { authorization } => {
-            assert!(
-                !authorization.outcome().decision().is_allowed(),
-                "the short-circuited duplicate must reflect the denied decision"
-            );
-        }
-        other @ (AtomicExecutionResult::Applied { .. }
-        | AtomicExecutionResult::Denied { .. }
-        | AtomicExecutionResult::Stale { .. }
-        | AtomicExecutionResult::IntentConflict { .. }) => {
-            panic!("expected Duplicate for a repeated denied intent, got {other:?}")
-        }
-    }
+    assert!(
+        matches!(
+            third,
+            AtomicExecutionResult::Denied { ref authorization }
+                if authorization.outcome().decision().deny_reason()
+                    == Some(EvaluationDenyReason::MintTotalLimitReached)
+        ),
+        "a repeated denied intent must be re-evaluated (Denied), never Duplicate: {third:?}"
+    );
 }
 
 #[test]

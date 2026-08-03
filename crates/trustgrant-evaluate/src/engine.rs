@@ -366,10 +366,12 @@ fn evaluate_audience(
         ScopeEvaluation::Denied(reason) => return ScopeEvaluation::Denied(reason),
     }
 
-    let Some(principal_scope) = audience_entry.principal_scope() else {
-        return ScopeEvaluation::Allowed;
-    };
-
+    // The principal scope is mandatory: the document layer rejects any
+    // audience entry without one (it would silently grant the audience full
+    // principal latitude), and `principal_scope` returns a concrete scope —
+    // there is no "missing scope means all principals allowed" path at the
+    // type level.
+    let principal_scope = audience_entry.principal_scope();
     evaluate_scope_with_reasons(
         principal_scope.all(),
         principal_scope.allow(),
@@ -573,6 +575,7 @@ mod tests {
     use trustgrant_domain::{
         CustomOperationName, OwnershipProofKind, OwnershipVerificationRecord, Utf16Key,
     };
+    use trustgrant_error::TrustGrantError;
     use trustgrant_revocation::{
         ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
         VerifiedRevocationState,
@@ -1591,6 +1594,46 @@ mod tests {
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::AudiencePrincipalNotAllowed)
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_audience_entry_without_principal_scope() {
+        // Principal scopes are mandatory: the document layer rejects any
+        // audience entry that omits one, so the engine can never evaluate an
+        // entry whose missing principal scope would (in a naive
+        // implementation) mean "all principals allowed".
+        let json = r#"{
+          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "version":0,
+          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "revision":1,
+          "supersedes":null,
+          "supersession_policy":"coexist",
+          "issuer_authority":"https://issuer.example.com",
+          "origin_authority":"https://issuer.example.com",
+          "active_owning_authority":"https://issuer.example.com",
+          "key_id":"root-key-1",
+          "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
+          "capabilities":{"recognize":true,"mint":false},
+          "default_audience_scope":null,
+          "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null}}]},"operations":{"allow":["recognize"],"deny":null}}}},
+          "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+          "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
+          "issued_at":"2026-04-07T12:00:00Z",
+          "signature":"base64-signature",
+          "issuer_principal":{"kind":"service","id":"issuer-worker"}
+        }"#;
+
+        let raw = RawTrustGrantDocument::parse_json_str(json)
+            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+
+        assert_eq!(
+            ValidatedTrustGrantDocument::try_from(raw),
+            Err(TrustGrantError::AudienceEntryWithoutPrincipalScope {
+                authority_id: "https://audience.example.com".to_owned(),
+            }),
+            "an audience entry without a principal scope must be rejected at validation"
         );
     }
 

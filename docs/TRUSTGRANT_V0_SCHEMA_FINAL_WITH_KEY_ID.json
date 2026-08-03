@@ -271,7 +271,8 @@
       "properties": {
         "kind": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Selector kind. The built-in kinds `authority`, `namespace`, and `actor` are matched case-insensitively; the `authority_id` alias is also recognized. For `authority`/`authority_id` kinds, every selector value must be a valid authority identifier (see the authority-id rule) and is case-normalized at validation; expression arguments on these kinds are normalized the same way. Other kinds are exact-case tokens."
         },
         "all": {
           "type": "boolean"
@@ -288,7 +289,8 @@
                 "type": "string"
               }
             }
-          ]
+          ],
+          "description": "For `authority`/`authority_id` selector kinds, every value MUST be a valid authority identifier (non-empty, scheme-prefixed, bounded); values are case-normalized. Other kinds accept opaque non-empty tokens."
         },
         "expressions": {
           "anyOf": [
@@ -525,7 +527,8 @@
       "type": "object",
       "required": [
         "authority_id",
-        "scope"
+        "scope",
+        "principal_scope"
       ],
       "properties": {
         "authority_id": {
@@ -536,14 +539,7 @@
           "$ref": "#/definitions/scope"
         },
         "principal_scope": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/definitions/scope"
-            }
-          ]
+          "$ref": "#/definitions/scope"
         }
       },
       "additionalProperties": false

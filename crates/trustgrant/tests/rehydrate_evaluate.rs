@@ -9,18 +9,43 @@
 
 //! Integration tests for the persistence/recovery path:
 //! create a verified grant → serialize to record → rehydrate from record → evaluate.
+//!
+//! The fixtures carry real ed25519 signatures: a deterministic keypair (fixed
+//! seed) signs the canonical bytes of each document, and verification uses a
+//! real ed25519 verifier. This mirrors `e2e_real_signatures.rs` and keeps the
+//! persisted-record rehydration path (which cryptographically re-verifies the
+//! stored signature) exercised end to end.
 
+use base64::Engine as _;
 use chrono::{TimeZone, Utc};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
-    EvaluationRequest, MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
-    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant, VerifiedTrustGrantRecord,
+    AuthorityId, AuthorityKeyRecord, CanonicalizationProfile, CustomOperationName,
+    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, MintContext, OwnershipProofKind,
+    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
+    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
+    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    VerifiedTrustGrant, VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
+
+// ---------------------------------------------------------------------------
+// Real ed25519 signing material (deterministic fixed seed)
+// ---------------------------------------------------------------------------
+
+/// Returns the deterministic ed25519 signing key used to sign every fixture.
+///
+/// A fixed seed keeps the tests reproducible without depending on an OS RNG.
+fn signing_key() -> SigningKey {
+    SigningKey::from_bytes(&[7u8; 32])
+}
+
+/// Returns the verifying key corresponding to [`signing_key`].
+fn verifying_key() -> VerifyingKey {
+    signing_key().verifying_key()
+}
 
 // ---------------------------------------------------------------------------
 // Test JSON fixtures
@@ -44,7 +69,7 @@ const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -68,7 +93,7 @@ const MINT_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -91,7 +116,7 @@ const CUSTOM_OP_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -115,31 +140,32 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_minting_only"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 // ---------------------------------------------------------------------------
-// Fake signature verifier
+// Real signature verifier
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Default)]
-struct FakeSignatureVerifier;
+#[derive(Debug)]
+struct RealSignatureVerifier {
+    verifying_key: VerifyingKey,
+}
 
-impl SignatureVerifier for FakeSignatureVerifier {
+impl SignatureVerifier for RealSignatureVerifier {
     fn verify_signature(
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature()
-            == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
-            && request.key_id().as_str() == "root-key-1"
-            && !request.canonical_bytes().is_empty()
-        {
-            Ok(())
-        } else {
-            Err(TrustGrantError::SignatureVerificationFailed)
-        }
+        let sig_bytes = base64::engine::general_purpose::STANDARD
+            .decode(request.signature())
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        let signature = Signature::from_slice(&sig_bytes)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        self.verifying_key
+            .verify_strict(request.canonical_bytes(), &signature)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)
     }
 }
 
@@ -198,7 +224,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            base64::engine::general_purpose::STANDARD.encode(verifying_key().as_bytes()),
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -212,13 +238,32 @@ fn signer_binding() -> ResolvedSignerBinding {
     )
 }
 
-/// Verify a JSON string and return the verified grant.
+/// Replaces the fixture's placeholder signature with a real ed25519 signature
+/// over the document's canonical bytes (the canonicalizer excludes the
+/// `signature` member, exactly as at signing time).
+fn sign_document(raw: &mut RawTrustGrantDocument) {
+    let canonical = canonicalize_trustgrant(raw, CanonicalizationProfile::Rfc8785)
+        .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
+    let signature = signing_key().sign(canonical.as_slice());
+    raw.signature = base64::engine::general_purpose::STANDARD
+        .encode(signature.to_bytes())
+        .into();
+}
+
+/// Verify a fixture document with a real ed25519 signature and return the
+/// verified grant.
 fn verify_grant(json: &str, revocation_status: RevocationStatus) -> VerifiedTrustGrant {
+    let mut raw = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+    sign_document(&mut raw);
+
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
-        .verify_json_str(
-            json,
-            &FakeSignatureVerifier,
+        .verify_raw_document(
+            &raw,
+            &RealSignatureVerifier {
+                verifying_key: verifying_key(),
+            },
             verification_metadata(revocation_status),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
@@ -310,7 +355,7 @@ const AUDIENCE_SCOPE_AND_PRINCIPAL_JSON: &str = r#"{
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 

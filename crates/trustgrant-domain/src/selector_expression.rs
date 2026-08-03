@@ -116,6 +116,17 @@ impl SelectorExpression {
         &self.argument
     }
 
+    /// Returns a copy of this expression with its argument replaced.
+    ///
+    /// Used by document validation to normalize authority-kind expression
+    /// arguments to their canonical (lowercased) form, so an expression such
+    /// as `equals("HTTPS://X")` matches requests carrying `https://x`.
+    #[must_use]
+    pub fn with_argument(mut self, argument: impl Into<Box<str>>) -> Self {
+        self.argument = argument.into();
+        self
+    }
+
     /// Selector expression match result determines scope evaluation.
     #[must_use]
     pub fn matches(&self, candidate: &str) -> bool {

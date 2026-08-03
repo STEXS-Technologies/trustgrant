@@ -13,7 +13,7 @@ pub use engine::EvaluationEngine;
 pub use execution::{
     AtomicExecutionResult, AtomicInventoryExecutor, InMemoryAtomicInventoryExecutor,
     InMemoryExecutionError, InMemoryExecutionTransaction, MAX_AUDIT_LOG_LENGTH,
-    MutationAuthorization, MutationRequest,
+    MAX_PROCESSED_LENGTH, MutationAuthorization, MutationAuthorizationError, MutationRequest,
 };
 pub use request::{
     EvaluationRequest, IntentId, MintContext, RequestedCapability, RequestedOperation,
