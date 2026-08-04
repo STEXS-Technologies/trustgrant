@@ -97,6 +97,10 @@ fn verified_grant() -> Result<VerifiedTrustGrant, EvaluateHotPathError> {
 }
 
 fn verification_metadata() -> Result<VerificationMetadata, EvaluateHotPathError> {
+    // The evaluation request below uses evaluated_at = 2026-04-07T13:00:00Z.
+    // The revocation record's freshness window must cover that instant or the
+    // engine denies with `StaleRevocationData` (checked_at <= fresh_until
+    // invariant, and `is_fresh_at(13:00)` requires fresh_until >= 13:00).
     Ok(VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
         VerificationPosture::Online,
@@ -106,8 +110,8 @@ fn verification_metadata() -> Result<VerificationMetadata, EvaluateHotPathError>
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
-            fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
-            fixed_timestamp(2026, 4, 7, 12, 5, 0)?,
+            fixed_timestamp(2026, 4, 7, 12, 55, 0)?,
+            fixed_timestamp(2026, 4, 7, 14, 0, 0)?,
         )?),
     ))
 }

@@ -46,6 +46,13 @@ dependencies = ["interop", "conformance_vectors", "conformance_tests"]
 command = "cargo"
 args = ["check", "-p", "trustgrant-fuzz"]
 
+# Coverage floor: tarpaulin is the CI gate (fail below 95% line coverage).
+# The CI Coverage job must stay green on the current code (measured 95.70%
+# on head at commit 76308caa5), so the floor is set to 95 with headroom,
+# NOT at the current measurement. llvm-cov is the stricter dev gate (~>=96%);
+# tarpaulin here is the floor that prevents arbitrary coverage regressions
+# from passing CI. NOTE: this tarpaulin version uses --fail-under, not
+# --fail-under-lines (that flag is rejected by tarpaulin >= 0.30 clap args).
 [tasks.coverage]
 command = "cargo"
 args = ["tarpaulin",
@@ -61,7 +68,8 @@ args = ["tarpaulin",
   "--packages", "trustgrant-ports",
   "--packages", "trustgrant",
   "--skip-clean",
-  "--out", "lcov"]
+  "--out", "lcov",
+  "--fail-under", "95"]
 
 [tasks.smoke]
 command = "cargo"
