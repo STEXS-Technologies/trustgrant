@@ -21,3 +21,6 @@ lcov.info
 # Local todo (not part of docs)
 TODO.md
 AUDIT.md
+
+# LLVM coverage instrumentation
+*.profraw

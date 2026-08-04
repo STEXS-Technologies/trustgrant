@@ -36,7 +36,7 @@ const ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -49,9 +49,9 @@ const ROOT_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SIMPLE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174500",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174500",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174501",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174501",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -66,14 +66,14 @@ const SIMPLE_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
 const NON_REVOCABLE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174501",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174501",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174502",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174502",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -86,26 +86,26 @@ const NON_REVOCABLE_TRUSTGRANT_JSON: &str = r#"{
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":null,
-  "revocation":{"revocable":false,"revocation_endpoint":"","post_revocation_effect":"block_all"},
+  "revocation":{"revocable":false,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
 const STALE_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174500",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174500",
   "status":"active",
   "checked_at":"2026-04-01T00:00:00Z"
 }"#;
 
 const FRESH_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174500",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174500",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
 
 const REVOKED_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174500",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174500",
   "status":"revoked",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -551,7 +551,7 @@ fn accepts_revocation_source_kind_for_all_posture_variants() {
 #[test]
 fn parse_revocation_status_proof_valid_json_returns_proof() {
     let json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;
@@ -561,7 +561,7 @@ fn parse_revocation_status_proof_valid_json_returns_proof() {
 
     assert_eq!(
         proof.trustgrant_id().to_string(),
-        "tg_123e4567-e89b-12d3-a456-426614174000"
+        "tg_123e4567-e89b-42d3-a456-426614174000"
     );
     assert_eq!(proof.status(), RevocationStatus::Active);
     assert_eq!(proof.checked_at(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
@@ -570,7 +570,7 @@ fn parse_revocation_status_proof_valid_json_returns_proof() {
 #[test]
 fn parse_revocation_status_proof_revoked_json_returns_revoked() {
     let json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174001",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174001",
       "status":"revoked",
       "checked_at":"2026-04-07T12:30:00Z"
     }"#;
@@ -581,7 +581,7 @@ fn parse_revocation_status_proof_revoked_json_returns_revoked() {
     assert_eq!(proof.status(), RevocationStatus::Revoked);
     assert_eq!(
         proof.trustgrant_id().to_string(),
-        "tg_123e4567-e89b-12d3-a456-426614174001"
+        "tg_123e4567-e89b-42d3-a456-426614174001"
     );
 }
 
@@ -595,7 +595,7 @@ fn parse_revocation_status_proof_invalid_json_returns_error() {
 #[test]
 fn parse_revocation_status_proof_unknown_fields_returns_error() {
     let json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z",
       "extra_field":"unexpected"
@@ -607,7 +607,7 @@ fn parse_revocation_status_proof_unknown_fields_returns_error() {
 #[test]
 fn revocation_status_proof_into_record_with_active_status_and_online_policy() {
     let json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;
@@ -630,7 +630,7 @@ fn revocation_status_proof_into_record_with_active_status_and_online_policy() {
 #[test]
 fn revocation_status_proof_into_record_with_revoked_status_and_offline_policy() {
     let json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"revoked",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;
@@ -666,7 +666,7 @@ fn revocation_freshness_policy_very_short_ttl_record_stale_after_61_seconds() {
 
     // Proof checked_at = 12:00:00, so fresh_until = 12:01:00.
     let json = r#"{
-      "trustgrant_id":"tg_00000000-0000-0000-0000-000000000018",
+      "trustgrant_id":"tg_00000000-0000-4000-8000-000000000018",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;

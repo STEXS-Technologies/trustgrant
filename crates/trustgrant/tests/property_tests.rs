@@ -17,14 +17,16 @@ use trustgrant::document::raw::{
 };
 use trustgrant::domain::Utf16Key;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CanonicalizationProfile, DelegatedPrincipalRef,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, MintContext, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RequestedCapability, RequestedOperation,
-    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TemplateRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
-    ValidatedTrustGrantDocument, VerificationMetadata, VerificationPipeline, VerificationPolicy,
-    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant, evaluate::EvaluationOutcome,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    CanonicalizationProfile, DelegatedPrincipalRef, EvaluationDenyReason, EvaluationEngine,
+    EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RequestedCapability,
+    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
+    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantDraft,
+    TrustGrantDraftAuthorities, TrustGrantError, ValidatedTrustGrantDocument, VerificationMetadata,
+    VerificationPipeline, VerificationPolicy, VerificationPosture, VerifiedRevocationState,
+    VerifiedTrustGrant, evaluate::EvaluationOutcome,
 };
 
 // ---------------------------------------------------------------------------
@@ -34,7 +36,8 @@ use trustgrant::{
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;
 
-const SIGNATURE: &str = "test-signature-1";
+const SIGNATURE: &str =
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 impl SignatureVerifier for FakeSignatureVerifier {
     fn verify_signature(
@@ -85,7 +88,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -184,10 +187,7 @@ fn build_draft() -> TrustGrantDraft {
                     )])),
                 )]),
             ),
-            Some(RawOperationScope::new(
-                Some(vec!["recognize".into()]),
-                None,
-            )),
+            Some(RawOperationScope::new(Some(vec!["recognize".into()]), None)),
         ),
     );
     let resource_scope = RawResourceScope::new(types);
@@ -492,7 +492,7 @@ fn make_grant_json(overrides: &[(&str, serde_json::Value)]) -> String {
             "deny": null
         },
         "capabilities": { "recognize": true, "mint": false },
-        "default_audience_scope": [{"authority_id": "https://audience.example.com", "scope": {"all": true, "allow": null, "deny": null}, "principal_scope": null}],
+        "default_audience_scope": [{"authority_id": "https://audience.example.com", "scope": {"all": true, "allow": null, "deny": null}, "principal_scope": {"all": true, "allow": null, "deny": null}}],
         "resource_scope": {
             "types": {
                 "item": {
@@ -531,6 +531,15 @@ fn ts(s: &str) -> chrono::DateTime<chrono::Utc> {
 }
 
 fn make_metadata() -> VerificationMetadata {
+    make_metadata_with_fresh_until(ts("2026-06-15T12:00:00Z"))
+}
+
+/// Metadata with a configurable revocation freshness window. The reference
+/// executor re-stamps `evaluated_at` to its own clock (`Utc::now()`), so
+/// mutation-path evaluations need a far-future `fresh_until`.
+fn make_metadata_with_fresh_until(
+    fresh_until: chrono::DateTime<chrono::Utc>,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         ts("2026-06-15T12:00:00Z"),
         VerificationPosture::Online,
@@ -539,7 +548,7 @@ fn make_metadata() -> VerificationMetadata {
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 ts("2026-01-01T00:00:00Z"),
                 ts("2027-01-01T00:00:00Z"),
             )
@@ -560,11 +569,54 @@ fn make_metadata() -> VerificationMetadata {
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 ts("2026-06-15T12:00:00Z"),
-                ts("2026-06-15T12:00:00Z"),
+                fresh_until,
             )
             .unwrap(),
         ),
     )
+}
+
+/// Routes a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5), so minting-constraint outcomes are exercised here instead.
+fn mint_outcome_json(json: &str, request: EvaluationRequest) -> EvaluationOutcome {
+    let validated =
+        ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument::parse_json_str(json).unwrap())
+            .unwrap();
+    let grant = VerifiedTrustGrant::new(
+        validated,
+        make_metadata_with_fresh_until(
+            chrono::Utc::now()
+                .checked_add_signed(chrono::Duration::days(3650))
+                .unwrap_or_else(chrono::Utc::now),
+        ),
+    );
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap()
+    .with_actor(AuthorityId::new("https://actor.example.com").unwrap())
+    .with_envelope_expiry(
+        chrono::Utc::now()
+            .checked_add_signed(chrono::Duration::hours(1))
+            .unwrap_or_else(chrono::Utc::now),
+    );
+    match executor
+        .authorize_and_execute(&grant, mutation, |_, _| Ok(()))
+        .unwrap()
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn evaluate_json(json: &str, target: &str, namespace: &str) -> EvaluationOutcome {
@@ -712,15 +764,16 @@ proptest! {
         resource.insert_selector("namespace", "weapons").unwrap();
         let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Mint),
-            ResourceBinding::Mint(TemplateRef::new(
+            ResourceBinding::Mint(TemplateRef::new_typed(
                 AuthorityId::new("https://issuer.example.com").unwrap(),
-            )),
+                "sword-v1",
+            ).unwrap()),
             AuthorityId::new("https://target.example.com").unwrap(),
             AuthorityId::new("https://audience.example.com").unwrap(),
             resource,
             ts("2026-06-15T12:00:00Z"),
         ).unwrap().with_mint_context_for_testing(MintContext::new(0, 0)).verify_selectors();
-        let outcome = evaluate_request_json(&json_disabled, &request);
+        let outcome = mint_outcome_json(&json_disabled, request);
         prop_assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),
@@ -735,15 +788,16 @@ proptest! {
         resource2.insert_selector("namespace", "weapons").unwrap();
         let request2 = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Mint),
-            ResourceBinding::Mint(TemplateRef::new(
+            ResourceBinding::Mint(TemplateRef::new_typed(
                 AuthorityId::new("https://issuer.example.com").unwrap(),
-            )),
+                "sword-v1",
+            ).unwrap()),
             AuthorityId::new("https://target.example.com").unwrap(),
             AuthorityId::new("https://audience.example.com").unwrap(),
             resource2,
             ts("2026-06-15T12:00:00Z"),
         ).unwrap().with_mint_context_for_testing(MintContext::new(0, 0)).verify_selectors();
-        let outcome2 = evaluate_request_json(&json_global, &request2);
+        let outcome2 = mint_outcome_json(&json_global, request2);
         prop_assert_eq!(
             outcome2.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),

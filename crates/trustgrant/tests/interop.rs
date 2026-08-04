@@ -4,15 +4,16 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use trustgrant::{
-    AuthorityId, CustomOperationName, EvaluationEngine, EvaluationRequest, MintContext,
-    RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
-    TemplateRef, TrustGrantError, VerifiedRevocationState,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, CustomOperationName,
+    EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TemplateRef, TrustGrantError, VerifiedRevocationState,
     discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile},
     domain::OwnershipVerificationRecord,
     evaluate::EvaluationOutcome,
     ports::{SignatureVerificationRequest, SignatureVerifier, VerificationPosture},
     revocation::{ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus},
-    verify::{VerificationMetadata, VerificationPipeline},
+    verify::{VerificationMetadata, VerificationPipeline, VerifiedTrustGrant},
 };
 
 // ---------------------------------------------------------------------------
@@ -41,6 +42,7 @@ fn timestamp(s: &str) -> DateTime<Utc> {
 }
 
 fn make_revocation_record(
+    trustgrant_id: &str,
     verified_at: DateTime<Utc>,
     evaluated_at: DateTime<Utc>,
     override_val: Option<&str>,
@@ -52,9 +54,16 @@ fn make_revocation_record(
         .checked_add_days(chrono::Days::new(3650))
         .unwrap_or(verified_at);
 
+    let grant_id = || {
+        trustgrant_id
+            .parse()
+            .unwrap_or_else(|error| panic!("invalid grant id {trustgrant_id:?}: {error}"))
+    };
+
     match override_val {
         Some("revoked") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Revoked,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -69,12 +78,16 @@ fn make_revocation_record(
         // checked_at must be <= fresh_until (RevocationRecord invariant), so
         // we set checked_at well before the stale fresh_until.
         Some("stale") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
+                // checked_at must be at/after the document's issued_at (the
+                // vectors issue at 2026-06-01) while staying before the stale
+                // fresh_until (evaluated_at - 1s).
                 evaluated_at
-                    .checked_add_signed(chrono::Duration::days(-30))
+                    .checked_add_signed(chrono::Duration::days(-10))
                     .unwrap(),
                 evaluated_at
                     .checked_add_signed(chrono::Duration::seconds(-1))
@@ -83,12 +96,13 @@ fn make_revocation_record(
             .unwrap_or_else(|e| panic!("invalid revocation record: {e}")),
         ),
         Some("stale_revoked") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Revoked,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 evaluated_at
-                    .checked_add_signed(chrono::Duration::days(-30))
+                    .checked_add_signed(chrono::Duration::days(-10))
                     .unwrap(),
                 evaluated_at
                     .checked_add_signed(chrono::Duration::seconds(-1))
@@ -97,7 +111,8 @@ fn make_revocation_record(
             .unwrap_or_else(|e| panic!("invalid revocation record: {e}")),
         ),
         _ => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -122,7 +137,7 @@ fn make_metadata(
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 timestamp("2026-01-01T00:00:00Z"),
                 timestamp("2027-01-01T00:00:00Z"),
             )
@@ -188,7 +203,11 @@ fn run_evaluation(
     // Build appropriate resource binding based on operation
     let resource_binding = match &operation {
         RequestedOperation::Capability(RequestedCapability::Mint) => {
-            ResourceBinding::Mint(TemplateRef::new(origin))
+            // The executor's mutation binding requires a typed template.
+            ResourceBinding::Mint(
+                TemplateRef::new_typed(origin, "sword-v1")
+                    .unwrap_or_else(|e| panic!("invalid template ref: {e}")),
+            )
         }
         RequestedOperation::Capability(_) | RequestedOperation::Custom(_) => {
             ResourceBinding::Existing(ResourceRef::new(
@@ -257,7 +276,94 @@ fn run_evaluation(
         request.verify_selectors()
     };
 
+    // The public `evaluate` path is read-only and refuses mint-shaped
+    // requests (F5 guard). Mint vectors exercise the sanctioned mutation
+    // path instead: `authorize_mutation` for requests without caller-supplied
+    // counters, and the reference executor (which injects authoritative
+    // counters from its own store) for requests that carry a mint context.
+    if matches!(
+        request.operation(),
+        RequestedOperation::Capability(RequestedCapability::Mint)
+    ) {
+        return mint_outcome(grant, request);
+    }
+
     engine.evaluate(grant, &request)
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com").unwrap_or_else(|e| panic!("invalid actor: {e}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+fn as_mutation(request: EvaluationRequest) -> MutationRequest {
+    MutationRequest::try_from(request.with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|e| panic!("mutation should build: {e}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry())
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path,
+/// returning the grant-evaluation outcome.
+///
+/// - A request WITHOUT a caller-supplied mint context is evaluated through
+///   [`EvaluationEngine::authorize_mutation`], which does NOT inject counters
+///   (so `MissingMintContext` and grant-evaluation denials are observable
+///   there).
+/// - A request WITH a caller-supplied mint context is evaluated through the
+///   reference executor, which injects its OWN authoritative counters read
+///   from its store. The executor's counters are pre-seeded to the asserted
+///   totals with placeholder mints so counter-sensitive outcomes remain
+///   reachable.
+fn mint_outcome(grant: &VerifiedTrustGrant, request: EvaluationRequest) -> EvaluationOutcome {
+    if request.mint_context().is_none() {
+        let authorization = EvaluationEngine::new()
+            .authorize_mutation(grant, &as_mutation(request))
+            .unwrap_or_else(|e| panic!("authorize_mutation should accept the envelope: {e}"));
+        return authorization.outcome().clone();
+    }
+
+    let (total, per_user) = request
+        .mint_context()
+        .map(|ctx| (ctx.current_total_mints(), ctx.current_mints_for_audience()))
+        .unwrap_or((0, 0));
+    let seed_count = total.max(per_user);
+
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    for index in 0..seed_count {
+        let seed = request
+            .clone()
+            .with_mint_context_for_testing(MintContext::new(0, 0))
+            .verify_selectors();
+        let seed = MutationRequest::try_from(
+            seed.with_intent_id(
+                IntentId::new(format!("interop-seed-{index}"))
+                    .unwrap_or_else(|e| panic!("seed intent should be valid: {e}")),
+            ),
+        )
+        .unwrap_or_else(|e| panic!("seed mutation should build: {e}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+        let _seed = executor.authorize_and_execute(grant, seed, |_, _| Ok(()));
+    }
+
+    match executor
+        .authorize_and_execute(grant, as_mutation(request), |_, _| Ok(()))
+        .unwrap_or_else(|e| panic!("executor should not error: {e}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn check_decision(decision: &EvaluationOutcome, expected: &serde_json::Value) -> bool {
@@ -292,13 +398,21 @@ fn run_vector(path: &Path) -> Result<(), String> {
         .map(timestamp)
         .unwrap_or(default_verified_at);
     let revocation_override = vector.get("revocation_override").and_then(|v| v.as_str());
+    let trustgrant_id = vector["trustgrant"]["trustgrant_id"]
+        .as_str()
+        .ok_or_else(|| "vector trustgrant should carry trustgrant_id".to_owned())?;
     // Use the evaluated_at from the first evaluation as the reference point for
     // freshness, so stale/active revocation records can be set correctly.
     let evaluated_at = vector["evaluations"][0]["request"]["evaluated_at"]
         .as_str()
         .map(timestamp)
         .unwrap_or(verified_at);
-    let revocation = make_revocation_record(verified_at, evaluated_at, revocation_override);
+    let revocation = make_revocation_record(
+        trustgrant_id,
+        verified_at,
+        evaluated_at,
+        revocation_override,
+    );
     let metadata = make_metadata(verified_at, revocation);
 
     let verified = pipeline

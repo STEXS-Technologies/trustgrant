@@ -9,27 +9,58 @@
 
 //! Integration tests for the persistence/recovery path:
 //! create a verified grant → serialize to record → rehydrate from record → evaluate.
+//!
+//! The fixtures carry real ed25519 signatures: a deterministic keypair (fixed
+//! seed) signs the canonical bytes of each document, and verification uses a
+//! real ed25519 verifier. This mirrors `e2e_real_signatures.rs` and keeps the
+//! persisted-record rehydration path (which cryptographically re-verifies the
+//! stored signature) exercised end to end.
 
+use base64::Engine as _;
 use chrono::{TimeZone, Utc};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
-    EvaluationRequest, MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
-    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant, VerifiedTrustGrantRecord,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    CanonicalizationProfile, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
+    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext,
+    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
+    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
+    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
+    RevocationStatus, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
+    TemplateRef, TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrant, VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
+
+// ---------------------------------------------------------------------------
+// Real ed25519 signing material (deterministic fixed seed)
+// ---------------------------------------------------------------------------
+
+/// Returns the deterministic ed25519 signing key used to sign every fixture.
+///
+/// A fixed seed keeps the tests reproducible without depending on an OS RNG.
+fn signing_key() -> SigningKey {
+    SigningKey::from_bytes(&[7u8; 32])
+}
+
+/// Returns the verifying key corresponding to [`signing_key`].
+fn verifying_key() -> VerifyingKey {
+    signing_key().verifying_key()
+}
+
+/// Integrity key used to create and rehydrate persisted records. In a real
+/// deployment this secret is owned by the verifier/storage layer and never
+/// stored in the record.
+const INTEGRITY_KEY: &[u8] = b"rehydrate-evaluate-integrity-key";
 
 // ---------------------------------------------------------------------------
 // Test JSON fixtures
 // ---------------------------------------------------------------------------
 
 const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -44,16 +75,17 @@ const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Mint grant: top-level and resource-type capabilities both have mint=true,
-/// with max_total=10 and max_per_user=1.
+/// with max_total=10 and no per-user cap (max_per_user is null so the total
+/// limit is reachable through sequential mints on the reference executor).
 const MINT_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174050",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174050",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174051",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174051",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -64,19 +96,19 @@ const MINT_TRUSTGRANT_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
-  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":null},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["create"],"deny":null}}}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Custom-operation grant: resource_scope operations.allow includes "use_item".
 const CUSTOM_OP_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174101",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174101",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -91,16 +123,16 @@ const CUSTOM_OP_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Grant with post_revocation_effect = "block_minting_only", revocable,
 /// mint capability enabled, and both "recognize" and "create" operations.
 const BLOCK_MINTING_ONLY_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174110",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174110",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174111",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174111",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -112,33 +144,35 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_minting_only"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 // ---------------------------------------------------------------------------
-// Fake signature verifier
+// Real signature verifier
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Default)]
-struct FakeSignatureVerifier;
+#[derive(Debug)]
+struct RealSignatureVerifier {
+    verifying_key: VerifyingKey,
+}
 
-impl SignatureVerifier for FakeSignatureVerifier {
+impl SignatureVerifier for RealSignatureVerifier {
     fn verify_signature(
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature() == "base64-signature"
-            && request.key_id().as_str() == "root-key-1"
-            && !request.canonical_bytes().is_empty()
-        {
-            Ok(())
-        } else {
-            Err(TrustGrantError::SignatureVerificationFailed)
-        }
+        let sig_bytes = base64::engine::general_purpose::STANDARD
+            .decode(request.signature())
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        let signature = Signature::from_slice(&sig_bytes)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+        self.verifying_key
+            .verify_strict(request.canonical_bytes(), &signature)
+            .map_err(|_error| TrustGrantError::SignatureVerificationFailed)
     }
 }
 
@@ -159,19 +193,27 @@ fn fixed_timestamp(
         .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor re-stamps
+                // evaluated_at to its own clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -197,7 +239,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            base64::engine::general_purpose::STANDARD.encode(verifying_key().as_bytes()),
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -211,17 +253,52 @@ fn signer_binding() -> ResolvedSignerBinding {
     )
 }
 
-/// Verify a JSON string and return the verified grant.
-fn verify_grant(json: &str, revocation_status: RevocationStatus) -> VerifiedTrustGrant {
+/// Replaces the fixture's placeholder signature with a real ed25519 signature
+/// over the document's canonical bytes (the canonicalizer excludes the
+/// `signature` member, exactly as at signing time).
+fn sign_document(raw: &mut RawTrustGrantDocument) {
+    let canonical = canonicalize_trustgrant(raw, CanonicalizationProfile::Rfc8785)
+        .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
+    let signature = signing_key().sign(canonical.as_slice());
+    raw.signature = base64::engine::general_purpose::STANDARD
+        .encode(signature.to_bytes())
+        .into();
+}
+
+/// Verify a fixture document with a real ed25519 signature and return the
+/// verified grant.
+fn verify_grant(
+    json: &str,
+    revocation_status: RevocationStatus,
+) -> trustgrant::VerificationArtifacts {
+    let mut raw = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+    sign_document(&mut raw);
+
+    let trustgrant_id = raw.trustgrant_id.to_string();
     let pipeline = VerificationPipeline::new();
-    let artifacts = pipeline
-        .verify_json_str(
-            json,
-            &FakeSignatureVerifier,
-            verification_metadata(revocation_status),
+    pipeline
+        .verify_raw_document(
+            &raw,
+            &RealSignatureVerifier {
+                verifying_key: verifying_key(),
+            },
+            verification_metadata(&trustgrant_id, revocation_status),
         )
-        .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
-    artifacts.verified_grant().clone()
+        .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"))
+}
+
+/// Builds a keyed, rehydratable record from a pipeline's verification
+/// artifacts, protecting the full payload (wire document, normalized
+/// document, metadata, canonical bytes, and signature) with the integrity key.
+fn make_record(artifacts: &trustgrant::VerificationArtifacts) -> VerifiedTrustGrantRecord {
+    VerifiedTrustGrantRecord::from_with_integrity_key(
+        artifacts.verified_grant(),
+        artifacts.wire_document(),
+        artifacts.canonical_bytes().as_slice(),
+        INTEGRITY_KEY,
+    )
+    .unwrap_or_else(|error| panic!("record should construct: {error}"))
 }
 
 /// Create a recognize request for the "player-123" principal.
@@ -267,7 +344,10 @@ fn mint_request(total_mints: u64, mints_for_audience: u64) -> EvaluationRequest 
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -286,14 +366,79 @@ fn mint_request(total_mints: u64, mints_for_audience: u64) -> EvaluationRequest 
         .verify_selectors()
 }
 
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5).
+///
+/// `seed_count` placeholder mints are executed first so the executor's
+/// authoritative counters match the asserted consumption before the request
+/// itself is evaluated.
+fn mint_outcome(
+    grant: &VerifiedTrustGrant,
+    request: EvaluationRequest,
+    seed_count: u64,
+) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    for index in 0..seed_count {
+        let seed = MutationRequest::try_from(
+            request
+                .clone()
+                .with_mint_context_for_testing(MintContext::new(0, 0))
+                .with_intent_id(
+                    IntentId::new(format!("rehydrate-seed-{index}"))
+                        .unwrap_or_else(|error| panic!("seed intent should be valid: {error}")),
+                )
+                .verify_selectors(),
+        )
+        .unwrap_or_else(|error| panic!("seed mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+        let _seed = executor
+            .authorize_and_execute(grant, seed, |_, _| Ok(()))
+            .unwrap_or_else(|error| panic!("seed execution should not error: {error}"));
+    }
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+    .with_actor(actor())
+    .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test: Rehydrated grant preserves default_audience_scope and issuer_principal
 // ---------------------------------------------------------------------------
 
 const AUDIENCE_SCOPE_AND_PRINCIPAL_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -304,22 +449,22 @@ const AUDIENCE_SCOPE_AND_PRINCIPAL_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":[
-    {"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}
+    {"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}
   ],
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"placeholder-signature",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 #[test]
 fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
     // 1. Verify a grant that has both default_audience_scope and issuer_principal
-    let verified = verify_grant(AUDIENCE_SCOPE_AND_PRINCIPAL_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(AUDIENCE_SCOPE_AND_PRINCIPAL_JSON, RevocationStatus::Active);
 
     // 2. Convert to record → serialize → deserialize (disk simulation)
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
@@ -327,7 +472,7 @@ fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
 
     // 3. Rehydrate
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 4. Verify default_audience_scope survived rehydration
@@ -371,10 +516,10 @@ fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
 #[test]
 fn rehydrated_recognize_grant_allows_matching_request() {
     // 1. Verify
-    let verified = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert to record (in-memory persistence form)
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
 
     // 3. Serialize to JSON and deserialize back (simulates disk persistence)
     let json = serde_json::to_string(&record)
@@ -384,7 +529,7 @@ fn rehydrated_recognize_grant_allows_matching_request() {
 
     // 4. Rehydrate from the persisted record
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 5. Evaluate
@@ -401,21 +546,20 @@ fn rehydrated_recognize_grant_allows_matching_request() {
 #[test]
 fn rehydrated_mint_grant_allows_under_total_limit() {
     // 1. Verify
-    let verified = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 9/10 → should be allowed
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&rehydrated, &mint_request(9, 0));
+    let outcome = mint_outcome(&rehydrated, mint_request(9, 0), 9);
 
     assert!(outcome.decision().is_allowed());
 }
@@ -423,21 +567,20 @@ fn rehydrated_mint_grant_allows_under_total_limit() {
 #[test]
 fn rehydrated_mint_grant_denies_at_total_limit() {
     // 1. Verify
-    let verified = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 10/10 → should deny with MintTotalLimitReached
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&rehydrated, &mint_request(10, 0));
+    let outcome = mint_outcome(&rehydrated, mint_request(10, 0), 10);
 
     assert_eq!(
         outcome.decision().deny_reason(),
@@ -452,24 +595,24 @@ fn rehydrated_mint_grant_denies_at_total_limit() {
 #[test]
 fn rehydrated_revoked_grant_preserves_deny_reason() {
     // 1. Verify with a revoked grant
-    let verified = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Revoked);
+    let artifacts = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Revoked);
 
     // 2. Evaluate before persistence → should deny for Revoked
     let engine = EvaluationEngine::new();
-    let original_outcome = engine.evaluate(&verified, &recognize_request());
+    let original_outcome = engine.evaluate(artifacts.verified_grant(), &recognize_request());
     assert_eq!(
         original_outcome.decision().deny_reason(),
         Some(EvaluationDenyReason::Revoked)
     );
 
     // 3. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 4. Evaluate after rehydration → same deny reason
@@ -513,7 +656,7 @@ fn custom_operation_request(op_name: &str) -> EvaluationRequest {
         .insert_audience_principal_selector("actor", "player-123")
         .unwrap_or_else(|error| panic!("principal selector should be valid: {error}"));
 
-    request
+    request.verify_selectors()
 }
 
 // ---------------------------------------------------------------------------
@@ -523,16 +666,16 @@ fn custom_operation_request(op_name: &str) -> EvaluationRequest {
 #[test]
 fn rehydrated_custom_operation_grant_allows_custom_op() {
     // 1. Verify the custom operation grant
-    let verified = verify_grant(CUSTOM_OP_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(CUSTOM_OP_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate with the custom operation that the grant allows
@@ -552,16 +695,16 @@ fn rehydrated_custom_operation_grant_allows_custom_op() {
 #[test]
 fn rehydrated_grant_with_block_minting_only_allows_recognize() {
     // 1. Verify with Revoked status (block_minting_only allows verification)
-    let verified = verify_grant(BLOCK_MINTING_ONLY_JSON, RevocationStatus::Revoked);
+    let artifacts = verify_grant(BLOCK_MINTING_ONLY_JSON, RevocationStatus::Revoked);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     let engine = EvaluationEngine::new();
@@ -574,7 +717,7 @@ fn rehydrated_grant_with_block_minting_only_allows_recognize() {
     );
 
     // 4. Mint should be denied with Revoked
-    let second_outcome = engine.evaluate(&rehydrated, &mint_request(5, 0));
+    let second_outcome = mint_outcome(&rehydrated, mint_request(5, 0), 0);
     assert!(!second_outcome.decision().is_allowed());
     assert_eq!(
         second_outcome.decision().deny_reason(),

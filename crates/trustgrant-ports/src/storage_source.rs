@@ -4,7 +4,7 @@ use trustgrant_error::TrustGrantError;
 /// Identifier for a stored TrustGrant.
 ///
 /// The string value is the TrustGrant's `trustgrant_id` field (e.g.
-/// `"tg_123e4567-e89b-12d3-a456-426614174000"`).
+/// `"tg_123e4567-e89b-42d3-a456-426614174000"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StoredGrantId(pub String);
 

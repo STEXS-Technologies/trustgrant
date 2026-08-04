@@ -13,9 +13,9 @@ use trustgrant::{
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -25,7 +25,7 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"root-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
@@ -43,7 +43,7 @@ fn raw_document_parses_and_validates_end_to_end() {
 
     assert_eq!(
         validated.lineage().grant_series_id().to_string(),
-        "tgs_123e4567-e89b-12d3-a456-426614174001"
+        "tgs_123e4567-e89b-42d3-a456-426614174001"
     );
     assert_eq!(validated.default_audience_scope().len(), 1);
     assert_eq!(validated.signature(), "base64-signature");
@@ -79,11 +79,11 @@ fn normalized_document_constructs_from_validated_and_exposes_fields() {
     // Lineage fields
     assert_eq!(
         normalized.lineage().trustgrant_id().to_string(),
-        "tg_123e4567-e89b-12d3-a456-426614174000"
+        "tg_123e4567-e89b-42d3-a456-426614174000"
     );
     assert_eq!(
         normalized.lineage().grant_series_id().to_string(),
-        "tgs_123e4567-e89b-12d3-a456-426614174001"
+        "tgs_123e4567-e89b-42d3-a456-426614174001"
     );
     assert_eq!(normalized.lineage().revision().get(), 1);
 

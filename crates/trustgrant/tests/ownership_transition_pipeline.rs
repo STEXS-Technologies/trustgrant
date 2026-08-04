@@ -50,7 +50,7 @@ const ORIGIN_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"origin-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-origin-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -68,7 +68,7 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"successor-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-successor-public-key",
+      "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -81,9 +81,9 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174300",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174300",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174301",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174301",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -93,19 +93,19 @@ const SUCCESSOR_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"successor-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["weapon_alpha"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://successor.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:30:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174400",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174400",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174401",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174401",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -119,7 +119,7 @@ const OWNERSHIP_TRANSITION_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174300",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174300",
   "status":"active",
   "checked_at":"2026-04-07T12:30:00Z"
 }"#;
@@ -233,7 +233,7 @@ impl AuthorityDiscoverySource for WrongAuthorityDiscoverySource {
         let key_record = AuthorityKeyRecord::new(
             key_id.as_str().to_owned(),
             "ed25519",
-            "public-key-material",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 1, 1, 0, 0, 0),
             fixed_timestamp(2027, 1, 1, 0, 0, 0),
         )
@@ -501,7 +501,7 @@ fn ownership_pipeline_bundle() -> TrustGrantProofBundle {
         .unwrap_or_else(|error| panic!("revocation proof should insert: {error}"));
     proof_bundle
         .insert_ownership_transition_chain(
-            "tg_123e4567-e89b-12d3-a456-426614174300"
+            "tg_123e4567-e89b-42d3-a456-426614174300"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}")),
             vec![

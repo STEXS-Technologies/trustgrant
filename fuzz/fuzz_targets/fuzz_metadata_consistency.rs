@@ -32,10 +32,13 @@ fuzz_target!(|data: &[u8]| {
         None => return,
     };
 
+    // Valid 32-byte ed25519 public key — placeholder strings would fail
+    // `AuthorityKeyRecord::new` deterministically, killing the target before
+    // it reaches `ensure_metadata_matches_document`.
     let key_record = match AuthorityKeyRecord::new(
         raw.key_id.as_str(),
         "ed25519",
-        "base64-fuzz-public-key",
+        "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         raw.issued_at,
         not_after,
     ) {

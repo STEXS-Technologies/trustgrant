@@ -2,4 +2,9 @@
 
 mod draft;
 
-pub use draft::{TrustGrantDraft, TrustGrantDraftAuthorities};
+pub use draft::{
+    AudienceLayerBuilder, CapabilitiesLayerBuilder, IssuerPrincipalLayerBuilder,
+    MintingConstraintsBuilder, OperationsLayerBuilder, PrincipalScopeLayerBuilder,
+    ResourceLayerBuilder, SelectorsLayerBuilder, TrustGrantDraft, TrustGrantDraftAuthorities,
+    TrustGrantDraftBuilder,
+};

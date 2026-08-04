@@ -176,6 +176,41 @@ case-insensitively. Other selector kinds continue to be exact-case tokens. This 
 deliberate design choice to prevent common casing mistakes in the built-in kinds while
 keeping the open kind space case-sensitive by default.
 
+The evaluator also registers the `authority_id` alias for the request authority
+context. A document selector may use that alias in any casing (`authority_id`,
+`AUTHORITY_ID`, `Authority_Id`): it is recognized case-insensitively, exactly like
+the built-in kinds, and canonicalized to the built-in `authority` kind so it matches
+the request authority context through the same O(1) lookup index. The alias is NOT a
+new built-in kind; it is a request-side convenience alias for `authority`.
+
+For `authority`-kind selectors (and the `authority_id` alias), every selector
+value MUST be a valid authority identifier. Values are case-normalized through
+the same authority normalization applied to `authority_id`/`issuer_authority`
+(scheme and, for http(s), host lowercased), and reject strings that are not
+authority identifiers. Expression arguments on `authority`-kind selectors are
+normalized so they match the authority-normalized request value:
+
+- Arguments that are a complete authority identifier are normalized through the
+  same authority normalization (scheme and, for http(s), host lowercased).
+- URL-prefix-shaped pattern arguments (containing `://`, e.g.
+  `startsWith("HTTPS://")` or `contains("HTTPS://EVIL.EXAMPLE.COM/ADMIN")`) have
+  their scheme and — for http(s) — host lowercased; the remainder (path, query,
+  fragment) keeps its case.
+- Delimiter-free scheme-less pattern arguments (e.g. `contains("EVIL")`) are
+  case-folded entirely, so a deny written against an uppercase host literal
+  still fires on the host-lowercased request value.
+- Scheme-less pattern arguments that contain a path, query, or fragment
+  delimiter (`/`, `?`, or `#`) preserve their case verbatim. This matches
+  `AuthorityId`'s scheme-and-host-lowercase / path-case-preserving
+  normalization: the request side lowercases scheme and host but preserves the
+  path's case, so a scheme-less pattern carrying a path must match that path's
+  case exactly.
+
+Every selector value MUST be bounded: a `values[]` entry and the parsed argument
+of a selector expression are each limited to 256 bytes
+(`MAX_SELECTOR_VALUE_BYTES`), so an authority value cannot exceed the general
+selector-value limit by being embedded as an expression argument.
+
 ### 2.3 TrustGrant
 
 A TrustGrant is a signed delegation certificate.
@@ -368,6 +403,18 @@ Canonical JSON form:
       "scope": {
         "all": true,
         "allow": null,
+        "deny": null
+      },
+      "principal_scope": {
+        "all": false,
+        "allow": [
+          {
+            "kind": "actor",
+            "all": false,
+            "values": ["alice"],
+            "expressions": null
+          }
+        ],
         "deny": null
       }
     }
@@ -717,15 +764,27 @@ v1 hardening direction:
 Audience defines where resources may be used and recognized.
 
 Audience is an array of authority-based scopes.
-Each audience entry may also include a `principal_scope` that further restricts usage
-inside that authority.
+Each audience entry MUST include a `principal_scope` that further restricts usage
+inside that authority; an entry without one is rejected at issuance and at
+verification.
 
 Canonical structure:
 
 ```json
 {
   "authority_id": "https://consumer.example.com",
-  "principal_scope": null,
+  "principal_scope": {
+    "all": false,
+    "allow": [
+      {
+        "kind": "actor",
+        "all": false,
+        "values": ["alice"],
+        "expressions": null
+      }
+    ],
+    "deny": null
+  },
   "scope": {
     "all": true,
     "allow": null,
@@ -751,8 +810,7 @@ affecting others.
 Semantics:
 
 - `authority_id` must match the current verifying authority
-- if `principal_scope` is null, the entry applies to the entire authority
-- if `principal_scope` is non-null, the caller principal must match it using the
+- `principal_scope` is mandatory; the caller principal must match it using the
   standard allow/deny model
 - `principal_scope` restricts audience usage, it does not grant capabilities
 
@@ -903,11 +961,21 @@ When evaluating a `VerifiedTrustGrant` for a target and a resource:
    Section 6.1
 9. **Check audience** — reject if the audience's `authority_id` does not match
    any audience entry, or if the audience deny/allow selectors do not match.
-   Check `principal_scope` if present.
+   The matching entry's mandatory `principal_scope` must also match the
+   caller principal.
 10. **Check minting constraints** — if minting is requested, reject if
     `max_total` or `max_per_user` limits are exceeded, or if mint context is
     missing
 11. **Allow** — all checks passed
+
+The hot-path evaluation entry point is read-only. Before the checks above run,
+it rejects every mutation-shaped request — one carrying an intent ID, runtime
+mint counters, or requesting the `Mint` capability — with
+`MutationRequiresExecutor`. Mint and other state-changing requests MUST be
+routed through the executor / `authorize_mutation` boundary, which applies
+actor, envelope, evaluation-time, and mint-counter enforcement. Read-only mint
+pre-flight (authorizing a mint from an otherwise unconstrained grant) is
+therefore no longer possible through the read-only entry point.
 
 If any step fails, reject with the corresponding deny reason.
 

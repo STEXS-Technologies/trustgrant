@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::hint::black_box;
 
+use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use trustgrant::{
@@ -35,7 +36,8 @@ impl SignatureVerifier for RealVerifier {
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        let sig_bytes = hex::decode(request.signature())
+        let sig_bytes = base64::engine::general_purpose::STANDARD
+            .decode(request.signature())
             .map_err(|_| TrustGrantError::SignatureVerificationFailed)?;
         let sig = Signature::from_slice(&sig_bytes)
             .map_err(|_| TrustGrantError::SignatureVerificationFailed)?;
@@ -65,11 +67,11 @@ fn e2e_real_signing_and_verification() {
     let key_id = "test-key-1";
 
     // 2. Discovery material
-    let pk_hex = hex::encode(verifying_key.as_bytes());
+    let pk_b64 = base64::engine::general_purpose::STANDARD.encode(verifying_key.as_bytes());
     let key_record = AuthorityKeyRecord::new(
         key_id,
         "ed25519",
-        &pk_hex,
+        &pk_b64,
         ts(2026, 1, 1, 0, 0, 0),
         ts(2027, 1, 1, 0, 0, 0),
     )
@@ -123,7 +125,9 @@ fn e2e_real_signing_and_verification() {
 
     let signature = signing_key.sign(canonical_bytes.as_slice());
     let signed_doc = draft
-        .into_signed_document(hex::encode(signature.to_bytes()))
+        .into_signed_document(
+            base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()),
+        )
         .unwrap_or_else(|e| panic!("into_signed: {e}"));
 
     let signed_json = signed_doc

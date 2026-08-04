@@ -44,6 +44,10 @@ pub struct NormalizedTrustGrantDocument {
     issued_at: DateTime<Utc>,
     issuer_principal: Option<ValidatedPrincipal>,
     interoperability_profile: Option<InteroperabilityProfile>,
+    /// The original wire `signature` string. Retained so persisted verified
+    /// records can carry the exact signature that was verified, enabling
+    /// cryptographic re-verification on rehydration.
+    signature: CompactString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +65,7 @@ pub(crate) struct NormalizedTrustGrantDocumentParts {
     pub(crate) issued_at: DateTime<Utc>,
     pub(crate) issuer_principal: Option<ValidatedPrincipal>,
     pub(crate) interoperability_profile: Option<InteroperabilityProfile>,
+    pub(crate) signature: CompactString,
 }
 
 impl NormalizedTrustGrantDocument {
@@ -81,6 +86,7 @@ impl NormalizedTrustGrantDocument {
             issued_at: parts.issued_at,
             issuer_principal: parts.issuer_principal,
             interoperability_profile: parts.interoperability_profile,
+            signature: parts.signature,
         }
     }
 
@@ -162,6 +168,12 @@ impl NormalizedTrustGrantDocument {
         self.interoperability_profile.as_ref()
     }
 
+    /// The original wire signature string that was verified.
+    #[must_use]
+    pub fn signature(&self) -> &str {
+        self.signature.as_str()
+    }
+
     pub(crate) fn into_raw_document_for_consistency_check(
         self,
     ) -> Result<RawTrustGrantDocument, TrustGrantError> {
@@ -225,13 +237,15 @@ impl NormalizedTrustGrantDocument {
             }),
             revocation: self.revocation.map(|revocation| {
                 RawRevocation::new(revocation.revocable(), revocation.revocation_endpoint())
+                    .with_post_revocation_effect(revocation.post_revocation_effect())
             }),
             issued_at: self.issued_at,
-            // Rehydrate consistency checks reuse the raw->validated conversion
-            // path. The protocol rule excludes `signature` from signed
-            // canonical bytes, but raw validation still requires the published
-            // document field to be present and non-empty.
-            signature: CompactString::from("rehydrated-signature"),
+            // The protocol rule excludes `signature` from signed canonical
+            // bytes, but raw validation still requires the published document
+            // field to be present and non-empty. Preserve the original
+            // signature so reconstructed documents remain faithful to what was
+            // actually verified.
+            signature: self.signature,
             issuer_principal: self.issuer_principal.as_ref().map(raw_principal),
             interoperability_profile: self.interoperability_profile.clone(),
         })
@@ -254,6 +268,7 @@ impl From<ValidatedTrustGrantDocument> for NormalizedTrustGrantDocument {
             issued_at: document.issued_at(),
             issuer_principal: document.issuer_principal().cloned(),
             interoperability_profile: document.interoperability_profile().cloned(),
+            signature: CompactString::from(document.signature()),
         })
     }
 }
@@ -409,7 +424,7 @@ fn raw_audience_entry(entry: &ValidatedAudienceEntry) -> RawAudienceEntry {
     RawAudienceEntry::new(
         entry.authority_id().to_string(),
         raw_scope(entry.scope()),
-        entry.principal_scope().map(raw_scope),
+        Some(raw_scope(entry.principal_scope())),
     )
 }
 
@@ -466,6 +481,7 @@ fn raw_principal(principal: &ValidatedPrincipal) -> RawPrincipal {
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
+    use compact_str::CompactString;
     use trustgrant_document::RawTrustGrantDocument;
     use trustgrant_document::ValidatedTrustGrantDocument;
     use trustgrant_domain::{GrantLineage, SupersessionPolicy};
@@ -475,9 +491,9 @@ mod tests {
 
     fn make_document_with_policy(policy: SupersessionPolicy) -> NormalizedTrustGrantDocument {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -521,6 +537,7 @@ mod tests {
             issued_at: document.issued_at(),
             issuer_principal: document.issuer_principal().cloned(),
             interoperability_profile: document.interoperability_profile().cloned(),
+            signature: CompactString::from(document.signature()),
         })
     }
 
@@ -576,9 +593,9 @@ mod tests {
     #[test]
     fn raw_selector_preserves_expressions() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -621,6 +638,72 @@ mod tests {
                 .first()
                 .unwrap_or_else(|| panic!("expressions should have at least one element")),
             r#"startsWith("https://")"#
+        );
+    }
+
+    // ── VerifiedTrustGrant::ownership_authority_state accessor ─────────
+
+    #[test]
+    fn verified_grant_ownership_authority_state_accessor() {
+        use chrono::{TimeZone, Utc};
+        use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+        use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+        use trustgrant_ports::VerificationPosture;
+        use trustgrant_revocation::VerifiedRevocationState;
+
+        use crate::{VerificationMetadata, VerifiedTrustGrant};
+
+        let document = make_document_with_policy(SupersessionPolicy::Coexist);
+        let authority = AuthorityId::new("https://issuer.example.com")
+            .unwrap_or_else(|error| panic!("authority id should be valid: {error}"));
+        let key_record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|error| panic!("key record should be valid: {error}"));
+        let signer_binding = ResolvedSignerBinding::new(
+            authority.clone(),
+            key_record,
+            SignatureProfile::new("jcs+ed25519", "RFC8785")
+                .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
+            None,
+        );
+        let ownership = OwnershipVerificationRecord::new(
+            authority.clone(),
+            authority,
+            Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            OwnershipProofKind::StaticOwner,
+            None,
+        );
+        let metadata = VerificationMetadata::new(
+            Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            VerificationPosture::Online,
+            signer_binding,
+            ownership,
+            VerifiedRevocationState::NonRevocable,
+        );
+
+        let grant = VerifiedTrustGrant::new(document, metadata);
+
+        let state = grant.ownership_authority_state();
+        assert_eq!(
+            state.origin_authority().as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(
+            state.active_owning_authority().as_str(),
+            "https://issuer.example.com"
         );
     }
 }

@@ -1,7 +1,20 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use trustgrant_domain::TrustGrantId;
 use trustgrant_error::TrustGrantError;
+
+/// Reserved grant identifier attached to legacy records created without an
+/// explicit grant binding (see [`RevocationRecord::new`]).
+///
+/// The nil UUID is not a valid wire-parsed [`TrustGrantId`] (only RFC 4122
+/// UUIDv4 values parse), so it is constructed directly here and can never be
+/// confused with a legitimate grant binding. The verification pipeline
+/// rejects any record whose bound grant does not match the document being
+/// verified, so records tagged with this sentinel always fail closed instead
+/// of silently passing a misrouted status.
+const UNBOUND_GRANT_ID: TrustGrantId = TrustGrantId::from_uuid(Uuid::nil());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +78,7 @@ impl RevocationSourceKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevocationRecord {
+    trustgrant_id: TrustGrantId,
     status: RevocationStatus,
     source_kind: RevocationSourceKind,
     finality: ProofFinality,
@@ -73,12 +87,28 @@ pub struct RevocationRecord {
 }
 
 impl RevocationRecord {
-    /// Creates one revocation record with explicit freshness bounds.
+    /// Creates one revocation record bound to the grant it describes.
+    ///
+    /// The bound [`TrustGrantId`] lets the verification pipeline reject records
+    /// that were resolved for a different grant (e.g. a misrouted adapter or
+    /// cache), mirroring the bundle-path check in
+    /// `BundleRevocationProof::to_record_for`.
+    ///
+    /// # Invariants
+    ///
+    /// - `checked_at` must not be after `fresh_until` (the freshness window is
+    ///   not inverted).
+    /// - The verification pipeline additionally rejects records whose
+    ///   `checked_at` is after the verification timestamp (future-dated
+    ///   evidence) or before the grant's `issued_at` (evidence that predates
+    ///   the grant). Those bounds are enforced at verification time because the
+    ///   record itself cannot know the grant or the verification instant.
     ///
     /// # Errors
     ///
     /// Returns [`TrustGrantError`] when the freshness window is inverted.
-    pub fn new(
+    pub fn for_grant(
+        trustgrant_id: TrustGrantId,
         status: RevocationStatus,
         source_kind: RevocationSourceKind,
         finality: ProofFinality,
@@ -90,12 +120,56 @@ impl RevocationRecord {
         }
 
         Ok(Self {
+            trustgrant_id,
             status,
             source_kind,
             finality,
             checked_at,
             fresh_until,
         })
+    }
+
+    /// Creates one revocation record with explicit freshness bounds.
+    ///
+    /// The record is tagged with a reserved zero grant id, so the verification
+    /// pipeline rejects it as grant-mismatched when it is compared against a
+    /// real document (fail closed). Production code that resolves a record for
+    /// a known grant should use [`RevocationRecord::for_grant`] instead.
+    ///
+    /// # Invariants
+    ///
+    /// - `checked_at` must not be after `fresh_until` (the freshness window is
+    ///   not inverted).
+    /// - The verification pipeline additionally rejects records whose
+    ///   `checked_at` is after the verification timestamp (future-dated
+    ///   evidence) or before the grant's `issued_at` (evidence that predates
+    ///   the grant). Those bounds are enforced at verification time because the
+    ///   record itself cannot know the grant or the verification instant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError`] when the freshness window is inverted.
+    pub fn new(
+        status: RevocationStatus,
+        source_kind: RevocationSourceKind,
+        finality: ProofFinality,
+        checked_at: DateTime<Utc>,
+        fresh_until: DateTime<Utc>,
+    ) -> Result<Self, TrustGrantError> {
+        Self::for_grant(
+            UNBOUND_GRANT_ID,
+            status,
+            source_kind,
+            finality,
+            checked_at,
+            fresh_until,
+        )
+    }
+
+    /// Trustgrant id binds the record to the grant it describes.
+    #[must_use]
+    pub const fn trustgrant_id(&self) -> TrustGrantId {
+        self.trustgrant_id
     }
 
     /// Revocation status is required for evaluation and audit.
@@ -174,7 +248,11 @@ impl VerifiedRevocationState {
 mod tests {
     use chrono::{TimeZone, Utc};
 
-    use super::{ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus};
+    use super::{
+        ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus, UNBOUND_GRANT_ID,
+    };
+    use trustgrant_domain::TrustGrantId;
+    use trustgrant_error::TrustGrantError;
 
     #[test]
     fn revocation_record_rejects_inverted_freshness_window() {
@@ -204,6 +282,75 @@ mod tests {
 
         assert!(record.is_fresh_at(fixed_timestamp(2026, 4, 7, 12, 4, 59)));
         assert!(!record.is_fresh_at(fixed_timestamp(2026, 4, 7, 12, 5, 1)));
+    }
+
+    #[test]
+    fn revocation_record_for_grant_binds_the_trustgrant_id() {
+        let grant_id: TrustGrantId = "tg_123e4567-e89b-42d3-a456-426614174000"
+            .parse()
+            .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
+        let record = RevocationRecord::for_grant(
+            grant_id,
+            RevocationStatus::Active,
+            RevocationSourceKind::Api,
+            ProofFinality::Observed,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 7, 12, 5, 0),
+        )
+        .unwrap_or_else(|error| panic!("revocation record should be valid: {error}"));
+
+        assert_eq!(record.trustgrant_id(), grant_id);
+        assert_eq!(record.status(), RevocationStatus::Active);
+    }
+
+    #[test]
+    fn revocation_record_new_produces_unbound_record() {
+        // Legacy `new` records carry the reserved zero grant id so the
+        // verification pipeline rejects them as grant-mismatched (fail closed).
+        let record = RevocationRecord::new(
+            RevocationStatus::Active,
+            RevocationSourceKind::Api,
+            ProofFinality::Observed,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 7, 12, 5, 0),
+        )
+        .unwrap_or_else(|error| panic!("revocation record should be valid: {error}"));
+
+        assert_eq!(record.trustgrant_id(), UNBOUND_GRANT_ID);
+        assert_ne!(
+            record.trustgrant_id(),
+            "tg_123e4567-e89b-42d3-a456-426614174000"
+                .parse::<TrustGrantId>()
+                .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"))
+        );
+        // The sentinel is the nil UUID and cannot be produced by wire parsing.
+        assert_eq!(UNBOUND_GRANT_ID.as_uuid(), uuid::Uuid::nil());
+        assert!(
+            "tg_00000000-0000-0000-0000-000000000000"
+                .parse::<TrustGrantId>()
+                .is_err(),
+            "the nil UUID must not be a valid wire-parsed id"
+        );
+    }
+
+    #[test]
+    fn revocation_record_for_grant_rejects_inverted_freshness_window() {
+        let grant_id: TrustGrantId = "tg_123e4567-e89b-42d3-a456-426614174000"
+            .parse()
+            .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
+        let result = RevocationRecord::for_grant(
+            grant_id,
+            RevocationStatus::Active,
+            RevocationSourceKind::Api,
+            ProofFinality::Observed,
+            fixed_timestamp(2026, 4, 7, 12, 5, 0),
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::InvalidRevocationFreshnessWindow)
+        );
     }
 
     fn fixed_timestamp(

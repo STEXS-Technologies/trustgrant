@@ -11,16 +11,18 @@ use chrono::{TimeZone, Utc};
 
 use trustgrant::limits;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, BundleRevocationProof, CustomOperationName,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RawOwnershipTransitionDocument,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationFreshnessPolicy, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SelectorContext, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, SupersessionPolicy, TemplateRef,
-    TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal, VerificationContext,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant, parse_authority_discovery_document, parse_revocation_status_proof,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    BundleRevocationProof, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
+    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId,
+    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, RequestedCapability, RequestedOperation,
+    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SelectorContext, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
+    SupersessionPolicy, TemplateRef, TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal,
+    VerificationContext, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrant, parse_authority_discovery_document,
+    parse_revocation_status_proof,
 };
 
 // ---------------------------------------------------------------------------
@@ -35,7 +37,7 @@ impl SignatureVerifier for FakeSignatureVerifier {
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature() == "base64-signature"
+        if request.signature() == TEST_SIGNATURE
             && request.key_id().as_str() == "root-key-1"
             && !request.canonical_bytes().is_empty()
         {
@@ -47,14 +49,24 @@ impl SignatureVerifier for FakeSignatureVerifier {
 }
 
 // ---------------------------------------------------------------------------
+// Fixed deterministic key/signature material.
+// Public keys must decode to 32 bytes and signatures to 64 bytes to pass
+// base64 length validation; these are fixed patterns, not real keys.
+// ---------------------------------------------------------------------------
+
+const TEST_PUBLIC_KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+const TEST_SIGNATURE: &str =
+    "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==";
+
+// ---------------------------------------------------------------------------
 // Grant JSON constants
 // ---------------------------------------------------------------------------
 
 /// Test 1: Grant with two resource types ("item" and "badge").
 const MULTI_RESOURCE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -69,18 +81,18 @@ const MULTI_RESOURCE_TRUSTGRANT_JSON: &str = r#"{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}},
     "badge":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["achievements"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Test 2: Grant with a selector expression (startsWith) instead of fixed values.
 const SELECTOR_EXPRESSION_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_bb000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_bb000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_bb000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_bb000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -94,18 +106,18 @@ const SELECTOR_EXPRESSION_TRUSTGRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":null,"expressions":["startsWith(\"weapon_\")"]}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Test 3: Grant with default_audience_scope that has a principal_scope restricting by actor.
 const AUDIENCE_PRINCIPAL_SCOPE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_cc000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_cc000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_cc000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_cc000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -122,15 +134,15 @@ const AUDIENCE_PRINCIPAL_SCOPE_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Test 4: Grant with revocation endpoint, verified via bundle.
 const REVOCATION_BUNDLE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_dd000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_dd000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_dd000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_dd000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -147,7 +159,7 @@ const REVOCATION_BUNDLE_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -158,7 +170,7 @@ const ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -176,7 +188,7 @@ const ROOT_DISCOVERY_JSON: &str = r#"{
 
 /// Revocation proof with status=Active for the bundle test.
 const ACTIVE_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_dd000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_dd000001-0000-4000-a000-000000000001",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -189,7 +201,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z",
       "revoked":false
@@ -203,9 +215,9 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 
 /// Branch 1: global mint=true, per-type mint=false → per-type wins → disabled.
 const CAP_BRANCH1_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -219,18 +231,18 @@ const CAP_BRANCH1_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Branch 2: global mint=false, per-type mint=null → falls through to global (disabled).
 const CAP_BRANCH2_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000003",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000003",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000004",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000004",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -244,18 +256,18 @@ const CAP_BRANCH2_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":null},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Branch 3: global mint=false, per-type mint=true → per-type overrides → enabled.
 const CAP_BRANCH3_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000005",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000005",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000006",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000006",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -269,10 +281,10 @@ const CAP_BRANCH3_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -282,9 +294,9 @@ const CAP_BRANCH3_JSON: &str = r#"{
 
 /// Grant with operations = {"all":false,"allow":["create"],"deny":null}.
 const OP_SCOPE_CREATE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000007",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000007",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000008",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000008",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -298,18 +310,18 @@ const OP_SCOPE_CREATE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Grant with operations = {"all":false,"allow":["recognize"],"deny":null} — no "create".
 const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000009",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000009",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000010",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000010",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -323,10 +335,10 @@ const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -336,9 +348,9 @@ const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
 
 /// Grant with supersession_policy="coexist", revision 2.
 const SUPERSESSION_COEXIST_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000011",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000011",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000012",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000012",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -352,18 +364,18 @@ const SUPERSESSION_COEXIST_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Grant with supersession_policy="supersede_previous", revision 2.
 const SUPERSESSION_SUPERSEDE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000013",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000013",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000014",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000014",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"supersede_previous",
@@ -377,10 +389,10 @@ const SUPERSESSION_SUPERSEDE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -401,19 +413,27 @@ fn fixed_timestamp(
         .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor re-stamps
+                // evaluated_at to its own clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -439,7 +459,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            TEST_PUBLIC_KEY,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -455,12 +475,16 @@ fn signer_binding() -> ResolvedSignerBinding {
 
 /// Verifies a grant JSON through the full pipeline (online posture, direct metadata).
 fn verified_grant_from_json(json: &str) -> VerifiedTrustGrant {
+    let trustgrant_id = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"))
+        .trustgrant_id
+        .to_string();
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
         .verify_json_str(
             json,
             &FakeSignatureVerifier,
-            verification_metadata(RevocationStatus::Active),
+            verification_metadata(&trustgrant_id, RevocationStatus::Active),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
     artifacts.verified_grant().clone()
@@ -510,7 +534,10 @@ fn simple_mint_request(resource_type: &str, namespace: &str) -> EvaluationReques
 
     EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -520,6 +547,40 @@ fn simple_mint_request(resource_type: &str, namespace: &str) -> EvaluationReques
     )
     .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"))
     .verify_selectors()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor. `EvaluationEngine::evaluate` is read-only and refuses
+/// mint requests (F5).
+fn mint_outcome(grant: &VerifiedTrustGrant, request: EvaluationRequest) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(request.with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn simple_recognize_request(resource_type: &str, namespace: &str) -> EvaluationRequest {
@@ -720,13 +781,11 @@ fn capabilities_inheritance_global_overrides_per_type() {
     // Branch 2: global mint=false, per-type mint=null → falls through to global → CapabilityDisabled
     // Branch 3: global mint=false, per-type mint=true → per-type overrides → allowed
 
-    let engine = EvaluationEngine::new();
-
     // Branch 1: global=true, per-type=false → CapabilityDisabled
     {
         let grant = verified_grant_from_json(CAP_BRANCH1_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),
@@ -738,7 +797,7 @@ fn capabilities_inheritance_global_overrides_per_type() {
     {
         let grant = verified_grant_from_json(CAP_BRANCH2_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),
@@ -750,7 +809,7 @@ fn capabilities_inheritance_global_overrides_per_type() {
     {
         let grant = verified_grant_from_json(CAP_BRANCH3_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert!(
             outcome.decision().is_allowed(),
             "branch 3: global mint=false, per-type mint=true should allow mint",
@@ -830,13 +889,11 @@ fn origin_authority_mismatch_denies_evaluation() {
 
 #[test]
 fn mint_with_explicit_operations_scope() {
-    let engine = EvaluationEngine::new();
-
     // Sub-test: operations scope contains "create" → mint allowed.
     {
         let grant = verified_grant_from_json(OP_SCOPE_CREATE_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert!(
             outcome.decision().is_allowed(),
             "mint should be allowed when operations scope contains 'create'",
@@ -847,7 +904,7 @@ fn mint_with_explicit_operations_scope() {
     {
         let grant = verified_grant_from_json(OP_SCOPE_RECOGNIZE_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::OperationDenied),
@@ -892,9 +949,9 @@ fn supersession_policy_supersede_previous_behavior() {
 
 /// Grant with deny:null in resource scope (equivalent to no deny restrictions).
 const DENY_NULL_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000050",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000050",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000051",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000051",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -908,18 +965,18 @@ const DENY_NULL_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Grant with deny:[] (empty list) — should behave identically to deny:null.
 const DENY_EMPTY_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000052",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000052",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000053",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000053",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -933,10 +990,10 @@ const DENY_EMPTY_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":[],"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -970,9 +1027,9 @@ fn empty_deny_list_equals_null_deny() {
 // ---------------------------------------------------------------------------
 
 const MULTI_AUDIENCE_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000054",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000054",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000055",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000055",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -983,8 +1040,8 @@ const MULTI_AUDIENCE_GRANT_JSON: &str = r#"{
   "target_scope":{"all":true,"allow":null,"deny":null},
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":[
-    {"authority_id":"https://audience-a.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null},
-    {"authority_id":"https://audience-b.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}
+    {"authority_id":"https://audience-a.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}},
+    {"authority_id":"https://audience-b.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}
   ],
   "resource_scope":{"types":{
     "item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
@@ -992,7 +1049,7 @@ const MULTI_AUDIENCE_GRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1069,9 +1126,9 @@ fn multiple_audience_entries_both_allowed() {
 // ---------------------------------------------------------------------------
 
 const MIXED_OPS_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000056",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000056",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000057",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000057",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1085,10 +1142,10 @@ const MIXED_OPS_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize","custom:export"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1120,6 +1177,9 @@ fn custom_operation_request(
         fixed_timestamp(2026, 4, 7, 13, 0, 0),
     )
     .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"))
+    // Custom operations are state-changing, so the request selectors must be
+    // marked verified (engine spec §13 step 0).
+    .verify_selectors()
 }
 
 #[test]
@@ -1169,7 +1229,7 @@ fn mixed_operations_scope_builtin_and_custom() {
 /// exactly `target` bytes by padding the `issuer_principal.id` field value.
 fn grant_json_at_exact_size(target: usize) -> String {
     // Compact JSON prefix ending at the issuer_principal.id string value.
-    let prefix = r#"{"trustgrant_id":"tg_sz","version":0,"grant_series_id":"tgs_sz","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{}},"global_constraints":null,"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"2026-04-07T12:00:00Z","signature":"base64-signature","issuer_principal":{"kind":"service","id":""#;
+    let prefix = r#"{"trustgrant_id":"tg_sz","version":0,"grant_series_id":"tgs_sz","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{}},"global_constraints":null,"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"2026-04-07T12:00:00Z","signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==","issuer_principal":{"kind":"service","id":""#;
     let suffix = r#""}}"#;
     let total = prefix.len().wrapping_add(suffix.len());
     let padding_needed = target.saturating_sub(total);
@@ -1253,9 +1313,9 @@ fn duplicate_selectors_in_evaluation_request() {
 
 /// Earlier grant (revision 1) that the superseding grant will reference.
 const EARLIER_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000001",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000001",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"supersede_previous",
@@ -1270,17 +1330,17 @@ const EARLIER_GRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Superseding grant (revision 2) that supersedes the earlier grant.
 const SUPERSEDING_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000002",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000002",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000001",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000001",
   "revision":2,
-  "supersedes":"tg_00000000-0000-0000-0000-000000000001",
+  "supersedes":"tg_00000000-0000-4000-8000-000000000001",
   "supersession_policy":"supersede_previous",
   "issuer_authority":"https://issuer.example.com",
   "origin_authority":"https://issuer.example.com",
@@ -1292,8 +1352,8 @@ const SUPERSEDING_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
-  "issued_at":"2026-04-07T12:30:00Z",
-  "signature":"base64-signature",
+  "issued_at":"2026-04-07T12:00:00Z",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1320,7 +1380,7 @@ fn supersession_chain_superseding_grant_points_to_earlier() {
     );
     assert_eq!(
         supersedes.map(|id| id.to_string()).as_deref(),
-        Some("tg_00000000-0000-0000-0000-000000000001"),
+        Some("tg_00000000-0000-4000-8000-000000000001"),
     );
     assert_eq!(grant.lineage().revision().get(), 2);
     assert_eq!(
@@ -1358,11 +1418,11 @@ fn supersession_chain_both_grants_verify_and_evaluate() {
 
 /// Grant that explicitly supersedes another grant via the `supersedes` field.
 const G19_SUPERSEDES_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000003",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000003",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000002",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000002",
   "revision":2,
-  "supersedes":"tg_00000000-0000-0000-0000-000000000001",
+  "supersedes":"tg_00000000-0000-4000-8000-000000000001",
   "supersession_policy":"supersede_previous",
   "issuer_authority":"https://issuer.example.com",
   "origin_authority":"https://issuer.example.com",
@@ -1374,8 +1434,8 @@ const G19_SUPERSEDES_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
-  "issued_at":"2026-04-07T12:30:00Z",
-  "signature":"base64-signature",
+  "issued_at":"2026-04-07T12:00:00Z",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1391,7 +1451,7 @@ fn grant_with_supersedes_field_parses_and_evaluates() {
     );
     assert_eq!(
         supersedes.map(|id| id.to_string()).as_deref(),
-        Some("tg_00000000-0000-0000-0000-000000000001"),
+        Some("tg_00000000-0000-4000-8000-000000000001"),
     );
 
     // The superseding grant should evaluate correctly.
@@ -1410,9 +1470,9 @@ fn grant_with_supersedes_field_parses_and_evaluates() {
 
 /// Grant with issuer_principal set (delegated principal).
 const DELEGATED_CAPABILITY_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000070",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000070",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000071",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000071",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1424,10 +1484,10 @@ const DELEGATED_CAPABILITY_GRANT_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1469,9 +1529,9 @@ fn delegated_capability_grant_preserves_issuer_principal() {
 
 /// First grant in series with coexist policy (revision 1).
 const COEXIST_SERIES_GRANT_A_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000080",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000080",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000090",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000090",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1483,18 +1543,18 @@ const COEXIST_SERIES_GRANT_A_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 /// Second grant in same series with coexist policy (revision 2).
 const COEXIST_SERIES_GRANT_B_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000081",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000081",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000090",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000090",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1506,10 +1566,10 @@ const COEXIST_SERIES_GRANT_B_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
-  "issued_at":"2026-04-07T12:30:00Z",
-  "signature":"base64-signature",
+  "issued_at":"2026-04-07T12:00:00Z",
+  "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -1567,9 +1627,9 @@ fn full_ownership_transfer_workflow() {
     // ── Grant JSON (static owner) ──────────────────────────────────────
     // All authorities match — no transition chain needed.
     let static_grant_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "version":0,
-      "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000401",
+      "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000401",
       "revision":1,
       "supersedes":null,
       "supersession_policy":"coexist",
@@ -1584,7 +1644,7 @@ fn full_ownership_transfer_workflow() {
       "global_constraints":null,
       "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
       "issued_at":"2026-04-07T12:00:00Z",
-      "signature":"base64-signature",
+      "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
       "issuer_principal":null
     }"#;
 
@@ -1592,9 +1652,9 @@ fn full_ownership_transfer_workflow() {
     // Core identity (trustgrant_id, target_scope, capabilities) unchanged,
     // but now owned and re-issued by the successor authority.
     let transferred_grant_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "version":0,
-      "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000401",
+      "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000401",
       "revision":1,
       "supersedes":null,
       "supersession_policy":"coexist",
@@ -1609,7 +1669,7 @@ fn full_ownership_transfer_workflow() {
       "global_constraints":null,
       "revocation":{"revocable":true,"revocation_endpoint":"https://successor.example.com/revocation","post_revocation_effect":"block_all"},
       "issued_at":"2026-04-07T13:00:00Z",
-      "signature":"base64-signature",
+      "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
       "issuer_principal":null
     }"#;
 
@@ -1620,7 +1680,7 @@ fn full_ownership_transfer_workflow() {
         {
           "key_id":"root-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-successor-public-key",
+          "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z"
         }
@@ -1631,17 +1691,25 @@ fn full_ownership_transfer_workflow() {
 
     // ── Revocation proof (shared between both phases) ──────────────────
     let revocation_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
+    }"#;
+
+    // ── Revocation proof for the transferred grant (checked_at must be at or
+    //    after the transferred grant's issued_at 13:00) ──────────────────
+    let revocation_json_phase2 = r#"{
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
+      "status":"active",
+      "checked_at":"2026-04-07T13:00:00Z"
     }"#;
 
     // ── Ownership transition document ──────────────────────────────────
     // Transfers from origin (issuer) to successor.
     let transition_json = r#"{
-      "transition_id":"tgt_ff000001-0000-1000-a000-000000000500",
+      "transition_id":"tgt_ff000001-0000-4000-a000-000000000500",
       "version":0,
-      "transition_series_id":"tgts_ff000001-0000-1000-a000-000000000501",
+      "transition_series_id":"tgts_ff000001-0000-4000-a000-000000000501",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://issuer.example.com",
@@ -1650,8 +1718,8 @@ fn full_ownership_transfer_workflow() {
       "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["general"],"expressions":null}],"deny":null}}},
       "global_constraints":null,
       "effective_at":"2026-04-07T12:30:00Z",
-      "predecessor_signature":{"key_id":"root-key-1","signature":"base64-signature"},
-      "successor_acceptance":{"accepted_at":"2026-04-07T12:00:00Z","key_id":"root-key-1","signature":"base64-signature"}
+      "predecessor_signature":{"key_id":"root-key-1","signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA=="},
+      "successor_acceptance":{"accepted_at":"2026-04-07T12:00:00Z","key_id":"root-key-1","signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA=="}
     }"#;
 
     let verifier = FakeSignatureVerifier;
@@ -1730,7 +1798,7 @@ fn full_ownership_transfer_workflow() {
         )
         .unwrap_or_else(|error| panic!("successor discovery should insert: {error}"))
         .with_revocation_proof(BundleRevocationProof::new(
-            parse_revocation_status_proof(revocation_json)
+            parse_revocation_status_proof(revocation_json_phase2)
                 .unwrap_or_else(|error| panic!("revocation proof should parse: {error}")),
             RevocationSourceKind::ProofBundle,
             ProofFinality::TrustedSnapshot,
@@ -1739,7 +1807,7 @@ fn full_ownership_transfer_workflow() {
         ))
         .unwrap_or_else(|error| panic!("revocation proof should insert: {error}"))
         .with_ownership_transition_chain(
-            "tg_ff000001-0000-1000-a000-000000000400"
+            "tg_ff000001-0000-4000-a000-000000000400"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}")),
             vec![

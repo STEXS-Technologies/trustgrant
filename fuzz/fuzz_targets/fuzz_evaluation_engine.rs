@@ -11,12 +11,13 @@ use libfuzzer_sys::fuzz_target;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef, EvaluationEngine,
-    EvaluationRequest, MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
-    RevocationStatus, SignatureProfile, TrustGrantError, ValidatedTrustGrantDocument,
-    VerificationMetadata, VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef,
+    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, IntentId, MintContext,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
+    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
+    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, TrustGrantError, ValidatedTrustGrantDocument, VerificationMetadata,
+    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
 };
 
 fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, TrustGrantError> {
@@ -27,7 +28,10 @@ fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, T
     let key_record = AuthorityKeyRecord::new(
         doc.key_id.as_str(),
         "ed25519",
-        "base64-fuzz-public-key",
+        // A valid 32-byte ed25519 public key (01..=20) — placeholder keys
+        // fail the base64 length validation and dead-end the target before
+        // any evaluation logic runs.
+        "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         doc.issued_at,
         doc.issued_at
             .checked_add_signed(Duration::days(365))
@@ -422,9 +426,21 @@ fuzz_target!(|data: &[u8]| {
         evaluate_and_check(&grant, &request);
     }
 
-    // Variant 2: Mint request using document-derived fields with mint context.
+    // Variant 2: a mint request is permanently F5-guarded on the read-only
+    // path — public `evaluate` denies it with MutationRequiresExecutor whether
+    // or not it carries a mint context, because minting is inherently
+    // state-changing. Mint-constraint coverage (MintTotalLimitReached /
+    // MintPerUserLimitReached / MissingAudiencePrincipalContext / ...) moved
+    // to fuzz_mutation_request, which drives mint mutations through the
+    // reference executor and `authorize_mutation_with_counters`.
     if let Some(request) = build_mint_request(&raw_for_metadata, evaluated_at) {
-        evaluate_and_check(&grant, &request);
+        let outcome = EvaluationEngine::new().evaluate(&grant, &request);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "a mint-shaped request must be denied by the F5 executor gate \
+             regardless of selector verification or carried counters"
+        );
     }
 
     // Variant 3: Request with an unmatched resource type.
@@ -454,5 +470,33 @@ fuzz_target!(|data: &[u8]| {
         {
             evaluate_and_check(&grant, &request);
         }
+    }
+
+    // Variant 6: F5 read-only boundary — the public `evaluate` path is
+    // read-only and denies ANY intent-carrying (mutation-shaped) request with
+    // MutationRequiresExecutor, whether or not its selectors are verified.
+    // Selector-verification gating (UnverifiedSelectors) lives behind the
+    // executor boundary (authorize_mutation / authorize_and_execute), which is
+    // exercised by fuzz_mutation_request; it is never observable through
+    // public `evaluate`.
+    if let Some(request) = build_recognize_request(&raw_for_metadata, evaluated_at) {
+        let intent_id = IntentId::generate();
+        let unverified = request.clone().with_intent_id(intent_id.clone());
+        let outcome = EvaluationEngine::new().evaluate(&grant, &unverified);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "an intent-carrying request must be denied by the F5 executor gate regardless of \
+             selector verification"
+        );
+
+        let verified = request.with_intent_id(intent_id).verify_selectors();
+        let outcome = EvaluationEngine::new().evaluate(&grant, &verified);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "even a selector-verified intent-carrying request must not pass the read-only \
+             evaluate path"
+        );
     }
 });

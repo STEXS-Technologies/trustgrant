@@ -37,4 +37,42 @@ fuzz_target!(|data: &[u8]| {
         // Insert the same kind/value again — deduplication must not panic
         let _ = ctx.insert(kind_str, value_str);
     }
+
+    // stable_key() must never panic and must be deterministic: two
+    // evaluations of the same context produce the same canonical key.
+    let forward_key = ctx.stable_key();
+    assert_eq!(
+        forward_key,
+        ctx.stable_key(),
+        "stable_key must be deterministic"
+    );
+
+    // stable_key() must be invariant under insertion order: rebuilding the
+    // same (kind, value) pairs in reverse order yields the same key.
+    let mut reversed = SelectorContext::new();
+    for chunk in chunks.iter().rev() {
+        if chunk.is_empty() {
+            continue;
+        }
+        let mid = chunk.len() / 2;
+        let safe_mid = chunk.floor_char_boundary(mid);
+
+        let kind_str = if safe_mid > 0 && safe_mid < chunk.len() {
+            &chunk[..safe_mid]
+        } else {
+            chunk
+        };
+        let value_str = if safe_mid > 0 && safe_mid < chunk.len() {
+            &chunk[safe_mid..]
+        } else {
+            "fuzz-value"
+        };
+
+        let _ = reversed.insert(kind_str, value_str);
+    }
+    assert_eq!(
+        forward_key,
+        reversed.stable_key(),
+        "stable_key must be invariant under insertion order"
+    );
 });

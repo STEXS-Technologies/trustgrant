@@ -109,11 +109,30 @@ fn other_authority() -> AuthorityId {
 }
 
 const GRANT_JSON: &str = r#"{
-  "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
-  "record_version": 1,
+  "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
+  "record_version": 5,
+  "wire_document": {
+    "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
+    "version": 0,
+    "grant_series_id": "tgs_123e4567-e89b-42d3-a456-426614174001",
+    "revision": 1,
+    "supersedes": null,
+    "supersession_policy": "coexist",
+    "issuer_authority": "https://issuer.example.com",
+    "origin_authority": "https://issuer.example.com",
+    "active_owning_authority": "https://issuer.example.com",
+    "key_id": "root-key-1",
+    "target_scope": {"all": true, "allow": null, "deny": null},
+    "capabilities": {"recognize": true, "mint": false},
+    "default_audience_scope": null,
+    "resource_scope": {"types": {}},
+    "revocation": {"revocable": true, "revocation_endpoint": "https://issuer.example.com/revocation", "post_revocation_effect": "block_all"},
+    "issued_at": "2026-04-07T12:00:00Z",
+    "signature": "base64-signature"
+  },
   "document": {
-    "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
-    "grant_series_id": "tgs_123e4567-e89b-12d3-a456-426614174001",
+    "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
+    "grant_series_id": "tgs_123e4567-e89b-42d3-a456-426614174001",
     "revision": 1,
     "supersedes": null,
     "supersession_policy": "coexist",
@@ -155,14 +174,16 @@ const GRANT_JSON: &str = r#"{
       "proof_kind": "static_owner",
       "transition_chain_tip": null
     },
-    "revocation": "NonRevocable"
-  }
+    "revocation": "non_revocable"
+  },
+  "canonical_bytes": "base64-canonical-bytes",
+  "integrity_hmac": "deadbeef"
 }"#;
 
 #[test]
 fn store_and_load_round_trip() {
     let storage = InMemoryStorage::new();
-    let grant_id = StoredGrantId("tg_123e4567-e89b-12d3-a456-426614174000".to_owned());
+    let grant_id = StoredGrantId("tg_123e4567-e89b-42d3-a456-426614174000".to_owned());
 
     assert!(storage.store(&grant_id, GRANT_JSON).is_ok());
 
@@ -221,7 +242,7 @@ fn list_by_authority_returns_empty_for_unknown_authority() {
 fn store_grant_for_authority_and_lookup() {
     let storage = IndexedStorage::new();
     let auth = test_authority();
-    let grant_id = StoredGrantId("tg_123e4567-e89b-12d3-a456-426614174000".to_owned());
+    let grant_id = StoredGrantId("tg_123e4567-e89b-42d3-a456-426614174000".to_owned());
 
     storage
         .store_grant_for_authority(&grant_id, &auth, GRANT_JSON)

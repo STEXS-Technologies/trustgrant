@@ -101,12 +101,12 @@
         },
         {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/definitions/audienceEntry"
           }
         }
-      ]
+      ],
+      "description": "Grant-level default audience scope. `[]` and `null` are semantically equivalent: both mean no grant-level audience restriction, and a per-resource-type `audience_scope` that is empty or null falls back to the grant-level default (Section 9 of the v0 spec). They are canonical-form distinct, however, because `[]` and `null` serialize to different canonical bytes; they cannot be interchanged without invalidating the signature."
     },
     "resource_scope": {
       "type": "object",
@@ -271,7 +271,8 @@
       "properties": {
         "kind": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Selector kind. The built-in kinds `authority`, `namespace`, and `actor` are matched case-insensitively; the `authority_id` alias is also recognized in any casing and canonicalized to the built-in `authority` kind. For `authority`/`authority_id` kinds, every selector value must be a valid authority identifier (see the authority-id rule) and is case-normalized at validation; expression arguments on these kinds are normalized the same way. Other kinds are exact-case tokens."
         },
         "all": {
           "type": "boolean"
@@ -285,10 +286,12 @@
               "type": "array",
               "minItems": 1,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               }
             }
-          ]
+          ],
+          "description": "For `authority`/`authority_id` selector kinds, every value MUST be a valid authority identifier per the spec's normalization rules (scheme-required, host-lowercased, non-empty, bounded) and is case-normalized; other kinds accept opaque non-empty tokens. Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
         },
         "expressions": {
           "anyOf": [
@@ -299,11 +302,12 @@
               "type": "array",
               "minItems": 1,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               }
             }
           ],
-          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely."
+          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument MUST be a valid expression argument per the spec's normalization rules and is bounded by the same limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host while preserving the path; delimiter-free scheme-less arguments are case-folded entirely, while scheme-less arguments containing a `/`, `?`, or `#` delimiter preserve their case). Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
         }
       },
       "additionalProperties": false,
@@ -471,12 +475,12 @@
             },
             {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "$ref": "#/definitions/audienceEntry"
               }
             }
-          ]
+          ],
+          "description": "Per-resource-type audience scope. `[]` and `null` are semantically equivalent: both mean no per-type audience restriction, and the grant-level `default_audience_scope` applies instead (Section 9 of the v0 spec). They are canonical-form distinct, however, because `[]` and `null` serialize to different canonical bytes; they cannot be interchanged without invalidating the signature."
         }
       },
       "additionalProperties": false
@@ -525,7 +529,8 @@
       "type": "object",
       "required": [
         "authority_id",
-        "scope"
+        "scope",
+        "principal_scope"
       ],
       "properties": {
         "authority_id": {
@@ -536,14 +541,7 @@
           "$ref": "#/definitions/scope"
         },
         "principal_scope": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/definitions/scope"
-            }
-          ]
+          "$ref": "#/definitions/scope"
         }
       },
       "additionalProperties": false

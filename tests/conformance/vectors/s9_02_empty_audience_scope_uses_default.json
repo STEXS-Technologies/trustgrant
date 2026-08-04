@@ -3,17 +3,44 @@
   "description": "empty audience_scope on a resource type falls back to default_audience_scope",
   "overrides": {
     "default_audience_scope": [
-      { "authority_id": "https://audience.example.com", "scope": { "all": true, "allow": null, "deny": null }, "principal_scope": null }
+      {
+        "authority_id": "https://audience.example.com",
+        "scope": {
+          "all": true,
+          "allow": null,
+          "deny": null
+        },
+        "principal_scope": {
+          "all": true,
+          "allow": null,
+          "deny": null
+        }
+      }
     ],
     "resource_scope": {
       "types": {
         "item": {
           "all": false,
-          "allow": [{ "kind": "namespace", "all": false, "values": ["weapons"], "expressions": null }],
+          "allow": [
+            {
+              "kind": "namespace",
+              "all": false,
+              "values": [
+                "weapons"
+              ],
+              "expressions": null
+            }
+          ],
           "deny": null,
-          "capabilities": { "recognize": null, "mint": null },
+          "capabilities": {
+            "recognize": null,
+            "mint": null
+          },
           "constraints": {
-            "minting": { "max_total": null, "max_per_user": null },
+            "minting": {
+              "max_total": null,
+              "max_per_user": null
+            },
             "audience_scope": []
           },
           "operations": null
@@ -21,5 +48,7 @@
       }
     }
   },
-  "assert": { "validation": "accepted" }
+  "assert": {
+    "validation": "accepted"
+  }
 }

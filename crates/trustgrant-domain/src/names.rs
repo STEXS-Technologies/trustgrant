@@ -127,6 +127,12 @@ impl AsRef<str> for ResourceTypeName {
     }
 }
 
+impl std::fmt::Display for ResourceTypeName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 impl Borrow<str> for ResourceTypeName {
     fn borrow(&self) -> &str {
         self.as_str()
@@ -152,6 +158,15 @@ impl KeyId {
         Ok(Self(
             normalize_non_empty_token("key_id", &value, MAX_KEY_ID_BYTES)?.to_owned(),
         ))
+    }
+
+    /// Creates a fresh key identifier from a generated UUID.
+    ///
+    /// The identifier uses the `key_` prefix followed by a v4 UUID, matching
+    /// the protocol's prefixed-UUID id convention (`tg_`, `tgs_`).
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(format!("key_{}", uuid::Uuid::new_v4()))
     }
 
     /// Key identifier should be inspected or matched.
@@ -431,7 +446,12 @@ fn normalize_non_empty_token<'value>(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::collections::{BTreeSet, HashSet};
 
@@ -439,6 +459,22 @@ mod tests {
         CustomOperationName, KeyId, OperationName, PrincipalId, PrincipalKind, ResourceTypeName,
         SelectorKind,
     };
+
+    #[test]
+    fn resource_type_name_implements_display() {
+        let name = ResourceTypeName::new(" item ").expect("resource type name should be valid");
+        assert_eq!(format!("{name}"), "item");
+        // Display feeds the round-trippable BTreeMap key ordering used by the
+        // canonical resource-scope key.
+        let mut types = std::collections::BTreeMap::new();
+        types.insert(name, 1u8);
+        types.insert(
+            ResourceTypeName::new("badge").expect("resource type name should be valid"),
+            2u8,
+        );
+        let keys: Vec<String> = types.keys().map(|key| format!("{key}")).collect();
+        assert_eq!(keys, vec!["badge", "item"]);
+    }
 
     #[test]
     fn operation_name_rejects_empty_values() {
@@ -461,30 +497,17 @@ mod tests {
 
     #[test]
     fn names_trim_input() {
-        let operation = match CustomOperationName::new(" inspect ") {
-            Ok(value) => value,
-            Err(error) => panic!("operation name should be valid: {error}"),
-        };
-        let resource_type = match ResourceTypeName::new(" item ") {
-            Ok(value) => value,
-            Err(error) => panic!("resource type name should be valid: {error}"),
-        };
-        let key_id = match KeyId::new(" root-key-1 ") {
-            Ok(value) => value,
-            Err(error) => panic!("key id should be valid: {error}"),
-        };
-        let selector_kind = match SelectorKind::new(" namespace ") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let principal_kind = match PrincipalKind::new(" service ") {
-            Ok(value) => value,
-            Err(error) => panic!("principal kind should be valid: {error}"),
-        };
-        let principal_id = match PrincipalId::new(" issuer-worker ") {
-            Ok(value) => value,
-            Err(error) => panic!("principal id should be valid: {error}"),
-        };
+        let operation =
+            CustomOperationName::new(" inspect ").expect("operation name should be valid");
+        let resource_type =
+            ResourceTypeName::new(" item ").expect("resource type name should be valid");
+        let key_id = KeyId::new(" root-key-1 ").expect("key id should be valid");
+        let selector_kind =
+            SelectorKind::new(" namespace ").expect("selector kind should be valid");
+        let principal_kind =
+            PrincipalKind::new(" service ").expect("principal kind should be valid");
+        let principal_id =
+            PrincipalId::new(" issuer-worker ").expect("principal id should be valid");
 
         assert_eq!(operation.as_str(), "inspect");
         assert_eq!(resource_type.as_str(), "item");
@@ -505,31 +528,28 @@ mod tests {
     }
 
     #[test]
+    fn key_id_generate_produces_prefixed_uuid() {
+        let first = KeyId::generate();
+        let second = KeyId::generate();
+
+        assert!(first.as_str().starts_with("key_"));
+        assert_eq!(first.as_str().len(), "key_".len() + 36);
+        assert_ne!(first, second, "generated key ids must be unique");
+        assert!(
+            KeyId::new(first.as_str()).is_ok(),
+            "generated key id must round-trip through validation"
+        );
+    }
+
+    #[test]
     fn selector_kind_equality_preserves_builtin_and_other_semantics() {
-        let authority_left = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let authority_right = match SelectorKind::new(" authority ") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let shard_left = match SelectorKind::new("shard") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let shard_right = match SelectorKind::new("shard") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let region = match SelectorKind::new("region") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority_left = SelectorKind::new("authority").expect("selector kind should be valid");
+        let authority_right =
+            SelectorKind::new(" authority ").expect("selector kind should be valid");
+        let namespace = SelectorKind::new("namespace").expect("selector kind should be valid");
+        let shard_left = SelectorKind::new("shard").expect("selector kind should be valid");
+        let shard_right = SelectorKind::new("shard").expect("selector kind should be valid");
+        let region = SelectorKind::new("region").expect("selector kind should be valid");
 
         assert_eq!(authority_left, authority_right);
         assert_ne!(authority_left, namespace);
@@ -539,18 +559,10 @@ mod tests {
 
     #[test]
     fn selector_kind_hash_and_ordering_remain_consistent() {
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let authority_duplicate = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
+        let authority_duplicate =
+            SelectorKind::new("authority").expect("selector kind should be valid");
+        let namespace = SelectorKind::new("namespace").expect("selector kind should be valid");
 
         let mut hash_set = HashSet::new();
         assert!(hash_set.insert(authority.clone()));
@@ -559,31 +571,23 @@ mod tests {
 
         let mut tree_set = BTreeSet::new();
         assert!(tree_set.insert(authority));
-        assert!(!tree_set.insert(match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        }));
+        assert!(
+            !tree_set
+                .insert(SelectorKind::new("authority").expect("selector kind should be valid"))
+        );
         assert!(tree_set.insert(namespace));
     }
 
     #[test]
     fn names_preserve_exact_case_for_interoperability_profiles() {
-        let operation_lower = match OperationName::new("read") {
-            Ok(value) => value,
-            Err(error) => panic!("lowercase operation should be valid: {error}"),
-        };
-        let operation_upper = match OperationName::new("Read") {
-            Ok(value) => value,
-            Err(error) => panic!("mixed-case operation should be valid: {error}"),
-        };
-        let principal_lower = match PrincipalKind::new("service") {
-            Ok(value) => value,
-            Err(error) => panic!("lowercase principal should be valid: {error}"),
-        };
-        let principal_upper = match PrincipalKind::new("Service") {
-            Ok(value) => value,
-            Err(error) => panic!("mixed-case principal should be valid: {error}"),
-        };
+        let operation_lower =
+            OperationName::new("read").expect("lowercase operation should be valid");
+        let operation_upper =
+            OperationName::new("Read").expect("mixed-case operation should be valid");
+        let principal_lower =
+            PrincipalKind::new("service").expect("lowercase principal should be valid");
+        let principal_upper =
+            PrincipalKind::new("Service").expect("mixed-case principal should be valid");
 
         assert_ne!(operation_lower.as_str(), operation_upper.as_str());
         assert_ne!(principal_lower.as_str(), principal_upper.as_str());
@@ -593,47 +597,26 @@ mod tests {
 
     #[test]
     fn selector_kind_builtin_lowercase_recognized_as_builtins() {
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let actor = match SelectorKind::new("actor") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
+        let namespace = SelectorKind::new("namespace").expect("selector kind should be valid");
+        let actor = SelectorKind::new("actor").expect("selector kind should be valid");
 
         // same built-in equals itself via Eq
         assert_eq!(
             authority,
-            match SelectorKind::new("authority") {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid: {error}"),
-            }
+            SelectorKind::new("authority").expect("selector kind should be valid")
         );
         assert_eq!(
             namespace,
-            match SelectorKind::new("namespace") {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid: {error}"),
-            }
+            SelectorKind::new("namespace").expect("selector kind should be valid")
         );
         assert_eq!(
             actor,
-            match SelectorKind::new("actor") {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid: {error}"),
-            }
+            SelectorKind::new("actor").expect("selector kind should be valid")
         );
 
         // same_kind returns true for identical built-in kinds
-        let authority2 = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority2 = SelectorKind::new("authority").expect("selector kind should be valid");
         assert!(authority.same_kind(&authority2));
 
         // different built-in kinds are not equal
@@ -648,22 +631,13 @@ mod tests {
         // The from_normalized function lowercases before matching, so
         // uppercase/mixed-case variants are classified as the same built-in
         // kind as their lowercase counterparts.
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let authority_upper = match SelectorKind::new("AUTHORITY") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let authority_mixed = match SelectorKind::new("Authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let authority_funky = match SelectorKind::new("AuThOrItY") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
+        let authority_upper =
+            SelectorKind::new("AUTHORITY").expect("selector kind should be valid");
+        let authority_mixed =
+            SelectorKind::new("Authority").expect("selector kind should be valid");
+        let authority_funky =
+            SelectorKind::new("AuThOrItY").expect("selector kind should be valid");
 
         // Uppercase variants are equal to the lowercase built-in
         assert_eq!(authority, authority_upper);
@@ -674,64 +648,33 @@ mod tests {
         // Different uppercase variants of the same built-in are all equal
         assert_eq!(
             authority_upper,
-            match SelectorKind::new("AUTHORITY") {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid: {error}"),
-            }
+            SelectorKind::new("AUTHORITY").expect("selector kind should be valid")
         );
         assert_eq!(authority_upper, authority_funky);
 
         // Namespace built-in also works with case variations
-        let namespace = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace_upper = match SelectorKind::new("NAMESPACE") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace_mixed = match SelectorKind::new("NameSpace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let namespace = SelectorKind::new("namespace").expect("selector kind should be valid");
+        let namespace_upper =
+            SelectorKind::new("NAMESPACE").expect("selector kind should be valid");
+        let namespace_mixed =
+            SelectorKind::new("NameSpace").expect("selector kind should be valid");
         assert_eq!(namespace, namespace_upper);
         assert_eq!(namespace, namespace_mixed);
 
         // Actor built-in also works with case variations
-        let actor = match SelectorKind::new("actor") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let actor_upper = match SelectorKind::new("ACTOR") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let actor_mixed = match SelectorKind::new("Actor") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let actor = SelectorKind::new("actor").expect("selector kind should be valid");
+        let actor_upper = SelectorKind::new("ACTOR").expect("selector kind should be valid");
+        let actor_mixed = SelectorKind::new("Actor").expect("selector kind should be valid");
         assert_eq!(actor, actor_upper);
         assert_eq!(actor, actor_mixed);
     }
 
     #[test]
     fn selector_kind_builtin_hash_and_ordering_consistent() {
-        let a1 = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let a2 = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let ns = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let pid = match SelectorKind::new("actor") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let a1 = SelectorKind::new("authority").expect("selector kind should be valid");
+        let a2 = SelectorKind::new("authority").expect("selector kind should be valid");
+        let ns = SelectorKind::new("namespace").expect("selector kind should be valid");
+        let pid = SelectorKind::new("actor").expect("selector kind should be valid");
 
         // Hash: same built-in occupies single slot
         let mut hash_set = HashSet::new();
@@ -747,14 +690,8 @@ mod tests {
         assert!(!tree_set.insert(a2));
 
         // Built-in ordering is deterministic: Authority < Namespace < Actor
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let namespace = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
+        let namespace = SelectorKind::new("namespace").expect("selector kind should be valid");
         assert!(authority < namespace);
     }
 
@@ -762,18 +699,9 @@ mod tests {
 
     #[test]
     fn selector_kind_other_case_sensitive() {
-        let foo = match SelectorKind::new("Foo") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let foo_lower = match SelectorKind::new("foo") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let foo_upper = match SelectorKind::new("FOO") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let foo = SelectorKind::new("Foo").expect("selector kind should be valid");
+        let foo_lower = SelectorKind::new("foo").expect("selector kind should be valid");
+        let foo_upper = SelectorKind::new("FOO").expect("selector kind should be valid");
 
         // Other kinds use string equality — case matters
         assert_ne!(foo, foo_lower);
@@ -787,15 +715,9 @@ mod tests {
         // Same string equals itself
         assert_eq!(
             foo,
-            match SelectorKind::new("Foo") {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid: {error}"),
-            }
+            SelectorKind::new("Foo").expect("selector kind should be valid")
         );
-        assert!(foo.same_kind(&match SelectorKind::new("Foo") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        }));
+        assert!(foo.same_kind(&SelectorKind::new("Foo").expect("selector kind should be valid")));
 
         // Hash: different cases = different slots
         let mut hash_set = HashSet::new();
@@ -810,24 +732,16 @@ mod tests {
     #[test]
     fn selector_kind_other_vs_builtin() {
         // A built-in Authority kind
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
 
         // An Other kind whose value is NOT a built-in keyword
-        let custom = match SelectorKind::new("custom-kind") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let custom = SelectorKind::new("custom-kind").expect("selector kind should be valid");
         assert_ne!(authority, custom);
         assert!(!authority.same_kind(&custom));
 
         // A mixed-case variant of a built-in IS recognized as the built-in
-        let authority_mixed = match SelectorKind::new("Authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority_mixed =
+            SelectorKind::new("Authority").expect("selector kind should be valid");
         assert_eq!(authority, authority_mixed);
         assert!(authority.same_kind(&authority_mixed));
 
@@ -842,15 +756,9 @@ mod tests {
     #[test]
     fn selector_kind_unicode_normalization_forms_are_distinct() {
         // NFC: 'é' as single codepoint U+00E9
-        let nfc = match SelectorKind::new("\u{00E9}") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let nfc = SelectorKind::new("\u{00E9}").expect("selector kind should be valid");
         // NFD: 'e' (U+0065) + combining acute accent (U+0301)
-        let nfd = match SelectorKind::new("e\u{0301}") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let nfd = SelectorKind::new("e\u{0301}").expect("selector kind should be valid");
 
         // Custom (Other) kinds use string equality, so NFC != NFD
         assert_ne!(nfc, nfd);
@@ -870,16 +778,11 @@ mod tests {
     fn selector_kind_unicode_non_ascii_not_confused_with_builtins() {
         // Strings that look visually like built-in names but contain
         // non-ASCII characters are classified as Other, not built-in.
-        let authority = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let authority = SelectorKind::new("authority").expect("selector kind should be valid");
 
         // 'а' is Cyrillic small letter a (U+0430), not ASCII 'a' (U+0061)
-        let cyrillic_lookalike = match SelectorKind::new("\u{0430}uthority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let cyrillic_lookalike =
+            SelectorKind::new("\u{0430}uthority").expect("selector kind should be valid");
 
         assert_ne!(authority, cyrillic_lookalike);
         assert!(!authority.same_kind(&cyrillic_lookalike));
@@ -888,18 +791,9 @@ mod tests {
     #[test]
     fn selector_kind_unicode_special_characters_are_accepted() {
         // Non-control, non-whitespace Unicode characters pass validation
-        let emoji = match SelectorKind::new("role-\u{1f600}") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let cjk = match SelectorKind::new("种类") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
-        let zero_width = match SelectorKind::new("a\u{200B}b") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let emoji = SelectorKind::new("role-\u{1f600}").expect("selector kind should be valid");
+        let cjk = SelectorKind::new("种类").expect("selector kind should be valid");
+        let zero_width = SelectorKind::new("a\u{200B}b").expect("selector kind should be valid");
 
         // Zero-width space is not whitespace -> passes validation
         assert_eq!(emoji.as_str(), "role-\u{1f600}");
@@ -907,10 +801,7 @@ mod tests {
         assert_eq!(zero_width.as_str(), "a\u{200B}b");
 
         // Zero-width joiner is accepted but distinguishes strings
-        let without_zwj = match SelectorKind::new("ab") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let without_zwj = SelectorKind::new("ab").expect("selector kind should be valid");
         assert_ne!(without_zwj, zero_width);
     }
 
@@ -918,37 +809,25 @@ mod tests {
 
     #[test]
     fn selector_kind_kind_index_authority_is_zero() {
-        let kind = match SelectorKind::new("authority") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let kind = SelectorKind::new("authority").expect("selector kind should be valid");
         assert_eq!(kind.kind_index(), Some(0));
     }
 
     #[test]
     fn selector_kind_kind_index_namespace_is_one() {
-        let kind = match SelectorKind::new("namespace") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let kind = SelectorKind::new("namespace").expect("selector kind should be valid");
         assert_eq!(kind.kind_index(), Some(1));
     }
 
     #[test]
     fn selector_kind_kind_index_actor_is_two() {
-        let kind = match SelectorKind::new("actor") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let kind = SelectorKind::new("actor").expect("selector kind should be valid");
         assert_eq!(kind.kind_index(), Some(2));
     }
 
     #[test]
     fn selector_kind_kind_index_other_is_none() {
-        let kind = match SelectorKind::new("custom") {
-            Ok(value) => value,
-            Err(error) => panic!("selector kind should be valid: {error}"),
-        };
+        let kind = SelectorKind::new("custom").expect("selector kind should be valid");
         assert_eq!(kind.kind_index(), None);
     }
 
@@ -965,8 +844,7 @@ mod tests {
 
     #[test]
     fn operation_name_as_ref_str() {
-        let name = OperationName::new("test_op")
-            .unwrap_or_else(|e| panic!("OperationName::new failed: {e}"));
+        let name = OperationName::new("test_op").expect("OperationName::new failed: {e}");
         assert_eq!(name.as_ref(), "test_op");
     }
 
@@ -986,15 +864,11 @@ mod tests {
         ];
 
         for input in &inputs {
-            let original = match SelectorKind::new(*input) {
-                Ok(value) => value,
-                Err(error) => panic!("selector kind should be valid for {input:?}: {error}"),
-            };
+            let original =
+                SelectorKind::new(*input).expect("selector kind should be valid for {input:?}");
 
-            let roundtripped = match SelectorKind::new(original.as_str()) {
-                Ok(value) => value,
-                Err(error) => panic!("roundtrip should succeed for {input:?}: {error}"),
-            };
+            let roundtripped = SelectorKind::new(original.as_str())
+                .expect("roundtrip should succeed for {input:?}");
 
             assert_eq!(original, roundtripped, "roundtrip mismatch for {input:?}");
             assert_eq!(
@@ -1014,8 +888,7 @@ mod tests {
     #[test]
     fn operation_name_borrow_str() {
         use std::borrow::Borrow;
-        let name = OperationName::new("read_audit")
-            .unwrap_or_else(|e| panic!("OperationName::new failed: {e}"));
+        let name = OperationName::new("read_audit").expect("OperationName::new failed: {e}");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "read_audit");
     }
@@ -1024,8 +897,8 @@ mod tests {
 
     #[test]
     fn custom_operation_name_as_ref_str() {
-        let name = CustomOperationName::new("deploy")
-            .unwrap_or_else(|e| panic!("CustomOperationName::new failed: {e}"));
+        let name =
+            CustomOperationName::new("deploy").expect("CustomOperationName::new failed: {e}");
         let r: &str = name.as_ref();
         assert_eq!(r, "deploy");
     }
@@ -1033,8 +906,8 @@ mod tests {
     #[test]
     fn custom_operation_name_borrow_str() {
         use std::borrow::Borrow;
-        let name = CustomOperationName::new("deploy")
-            .unwrap_or_else(|e| panic!("CustomOperationName::new failed: {e}"));
+        let name =
+            CustomOperationName::new("deploy").expect("CustomOperationName::new failed: {e}");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "deploy");
     }
@@ -1043,8 +916,8 @@ mod tests {
 
     #[test]
     fn custom_operation_name_operation_name_accessor() {
-        let name = CustomOperationName::new("deploy")
-            .unwrap_or_else(|e| panic!("CustomOperationName::new failed: {e}"));
+        let name =
+            CustomOperationName::new("deploy").expect("CustomOperationName::new failed: {e}");
         assert_eq!(name.operation_name().as_str(), "deploy");
     }
 
@@ -1052,8 +925,7 @@ mod tests {
 
     #[test]
     fn resource_type_name_as_ref_str() {
-        let name = ResourceTypeName::new("item")
-            .unwrap_or_else(|e| panic!("ResourceTypeName::new failed: {e}"));
+        let name = ResourceTypeName::new("item").expect("ResourceTypeName::new failed: {e}");
         let r: &str = name.as_ref();
         assert_eq!(r, "item");
     }
@@ -1061,8 +933,7 @@ mod tests {
     #[test]
     fn resource_type_name_borrow_str() {
         use std::borrow::Borrow;
-        let name = ResourceTypeName::new("item")
-            .unwrap_or_else(|e| panic!("ResourceTypeName::new failed: {e}"));
+        let name = ResourceTypeName::new("item").expect("ResourceTypeName::new failed: {e}");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "item");
     }
@@ -1072,7 +943,7 @@ mod tests {
     #[test]
     fn key_id_as_ref_str() {
         use std::convert::AsRef;
-        let name = KeyId::new("root-key-1").unwrap_or_else(|e| panic!("KeyId::new failed: {e}"));
+        let name = KeyId::new("root-key-1").expect("KeyId::new failed: {e}");
         let r: &str = AsRef::as_ref(&name);
         assert_eq!(r, "root-key-1");
     }
@@ -1080,7 +951,7 @@ mod tests {
     #[test]
     fn key_id_borrow_str() {
         use std::borrow::Borrow;
-        let name = KeyId::new("root-key-1").unwrap_or_else(|e| panic!("KeyId::new failed: {e}"));
+        let name = KeyId::new("root-key-1").expect("KeyId::new failed: {e}");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "root-key-1");
     }
@@ -1092,16 +963,14 @@ mod tests {
         fn accepts_as_ref(val: &impl AsRef<str>) -> &str {
             val.as_ref()
         }
-        let kind = SelectorKind::new("authority")
-            .unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
+        let kind = SelectorKind::new("authority").expect("SelectorKind::new failed: {e}");
         assert_eq!(accepts_as_ref(&kind), "authority");
     }
 
     #[test]
     fn selector_kind_borrow_str() {
         use std::borrow::Borrow;
-        let kind = SelectorKind::new("authority")
-            .unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
+        let kind = SelectorKind::new("authority").expect("SelectorKind::new failed: {e}");
         let borrowed: &str = kind.borrow();
         assert_eq!(borrowed, "authority");
     }
@@ -1113,16 +982,14 @@ mod tests {
         fn accepts_as_ref(val: &impl AsRef<str>) -> &str {
             val.as_ref()
         }
-        let kind = PrincipalKind::new("service")
-            .unwrap_or_else(|e| panic!("PrincipalKind::new failed: {e}"));
+        let kind = PrincipalKind::new("service").expect("PrincipalKind::new failed: {e}");
         assert_eq!(accepts_as_ref(&kind), "service");
     }
 
     #[test]
     fn principal_kind_borrow_str() {
         use std::borrow::Borrow;
-        let kind = PrincipalKind::new("service")
-            .unwrap_or_else(|e| panic!("PrincipalKind::new failed: {e}"));
+        let kind = PrincipalKind::new("service").expect("PrincipalKind::new failed: {e}");
         let borrowed: &str = kind.borrow();
         assert_eq!(borrowed, "service");
     }
@@ -1134,16 +1001,14 @@ mod tests {
         fn accepts_as_ref(val: &impl AsRef<str>) -> &str {
             val.as_ref()
         }
-        let id =
-            PrincipalId::new("alice").unwrap_or_else(|e| panic!("PrincipalId::new failed: {e}"));
+        let id = PrincipalId::new("alice").expect("PrincipalId::new failed: {e}");
         assert_eq!(accepts_as_ref(&id), "alice");
     }
 
     #[test]
     fn principal_id_borrow_str() {
         use std::borrow::Borrow;
-        let id =
-            PrincipalId::new("alice").unwrap_or_else(|e| panic!("PrincipalId::new failed: {e}"));
+        let id = PrincipalId::new("alice").expect("PrincipalId::new failed: {e}");
         let borrowed: &str = id.borrow();
         assert_eq!(borrowed, "alice");
     }
@@ -1152,14 +1017,10 @@ mod tests {
 
     #[test]
     fn selector_kind_ord_other_values_compare_by_string() {
-        let a =
-            SelectorKind::new("bar").unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
-        let b =
-            SelectorKind::new("bar").unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
-        let c =
-            SelectorKind::new("aaa").unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
-        let d =
-            SelectorKind::new("zzz").unwrap_or_else(|e| panic!("SelectorKind::new failed: {e}"));
+        let a = SelectorKind::new("bar").expect("SelectorKind::new failed: {e}");
+        let b = SelectorKind::new("bar").expect("SelectorKind::new failed: {e}");
+        let c = SelectorKind::new("aaa").expect("SelectorKind::new failed: {e}");
+        let d = SelectorKind::new("zzz").expect("SelectorKind::new failed: {e}");
 
         assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
         assert_eq!(c.cmp(&a), std::cmp::Ordering::Less);

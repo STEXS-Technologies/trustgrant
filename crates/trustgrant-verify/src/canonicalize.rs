@@ -6,9 +6,9 @@ use compact_str::CompactString;
 use itoa::Buffer as ItoaBuffer;
 
 use trustgrant_document::raw::{
-    PostRevocationEffect, RawAudienceEntry, RawCapabilities, RawGlobalConstraints,
-    RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType,
-    RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
+    InteroperabilityProfile, PostRevocationEffect, RawAudienceEntry, RawCapabilities,
+    RawGlobalConstraints, RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope,
+    RawResourceType, RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
     RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
 };
 use trustgrant_domain::{CanonicalizationProfile, Utf16Key};
@@ -84,6 +84,15 @@ fn write_trustgrant_document(
     )?;
     write_bytes(writer, b",")?;
     write_json_string_field(writer, "grant_series_id", &raw_document.grant_series_id)?;
+    // RFC 8785 canonicalizes exactly the members present in the wire
+    // document. The wire format omits `interoperability_profile` when the
+    // grant does not declare one, so profile-less documents must NOT emit a
+    // null field here — that would diverge from strict JCS and from the
+    // pre-fix canonical form.
+    if let Some(profile) = raw_document.interoperability_profile.as_ref() {
+        write_bytes(writer, b",")?;
+        write_interoperability_profile_field(writer, "interoperability_profile", profile)?;
+    }
     write_bytes(writer, b",")?;
     write_datetime_field(writer, "issued_at", raw_document.issued_at)?;
     write_bytes(writer, b",")?;
@@ -421,6 +430,21 @@ fn write_revocation_field(
     write_bytes(writer, b"}")
 }
 
+fn write_interoperability_profile_field(
+    writer: &mut Vec<u8>,
+    field_name: &str,
+    profile: &InteroperabilityProfile,
+) -> Result<(), TrustGrantError> {
+    write_field_name(writer, field_name)?;
+
+    // JCS order: "name" before "version"
+    write_bytes(writer, b"{")?;
+    write_json_string_field(writer, "name", profile.name())?;
+    write_bytes(writer, b",")?;
+    write_u64_field(writer, "version", profile.version())?;
+    write_bytes(writer, b"}")
+}
+
 fn write_principal_field(
     writer: &mut Vec<u8>,
     field_name: &str,
@@ -610,19 +634,19 @@ mod tests {
 
     use super::{CanonicalizationProfile, canonicalize_trustgrant};
     use trustgrant_document::raw::{
-        RawAudienceEntry, RawCapabilities, RawGlobalConstraints, RawMintingConstraints,
-        RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType, RawRevocation,
-        RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow, RawTrustGrantDocument,
-        RawTypeCapabilities, RawTypeConstraints,
+        InteroperabilityProfile, RawAudienceEntry, RawCapabilities, RawGlobalConstraints,
+        RawMintingConstraints, RawOperationScope, RawPrincipal, RawResourceScope, RawResourceType,
+        RawRevocation, RawScope, RawSelector, RawSupersessionPolicy, RawTimeWindow,
+        RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
     };
     use trustgrant_domain::Utf16Key;
 
     fn parse_document(signature: &str) -> RawTrustGrantDocument {
         let json = format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -655,6 +679,7 @@ mod tests {
         };
 
         object.remove("signature");
+
         serde_jcs::to_vec(&Value::Object(object.clone()))
             .map_err(|_error| trustgrant_error::TrustGrantError::CanonicalizationFailure)
     }
@@ -713,15 +738,17 @@ mod tests {
     }
 
     /// Verifies that `"field": null` and an entirely absent field produce the
-    /// same canonical bytes. serde treats both as `Option::None`, so the
-    /// canonicalizer should emit `null` for both paths.
+    /// same canonical bytes for the optional fields that are always emitted
+    /// with an explicit `null`. `interoperability_profile` is different: it is
+    /// only present on the wire when a profile is declared, so it is omitted
+    /// entirely for `None` (see `canonicalization_omits_profile_for_absent`).
     #[test]
     fn canonicalization_null_vs_absent_fields_are_identical() {
         // Grant A: explicit nulls for optional fields
         let json_a = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -742,9 +769,9 @@ mod tests {
 
         // Grant B: omit the optional fields entirely
         let json_b = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersession_policy":"coexist",
           "issuer_authority":"https://issuer.example.com",
@@ -774,11 +801,11 @@ mod tests {
     #[test]
     fn canonicalization_matches_serde_jcs_oracle_for_complex_document() {
         let raw_document = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 2,
-            supersedes: Some("tg_123e4567-e89b-12d3-a456-426614174099".into()),
+            supersedes: Some("tg_123e4567-e89b-42d3-a456-426614174099".into()),
             supersession_policy: RawSupersessionPolicy::SupersedePrevious,
             issuer_authority: "https://issuer.example.com".into(),
             origin_authority: "https://issuer.example.com".into(),
@@ -869,9 +896,68 @@ mod tests {
                 .with_timezone(&Utc),
             signature: "base64-signature".into(),
             issuer_principal: Some(RawPrincipal::new("service", "issuer-worker")),
-            interoperability_profile: None,
+            interoperability_profile: Some(InteroperabilityProfile::new("shared_inventory_v1", 3)),
         };
 
+        assert_matches_oracle(&raw_document);
+    }
+
+    /// The canonicalizer must include `interoperability_profile` in the signed
+    /// payload, in JCS-sorted position between `grant_series_id` and
+    /// `issued_at`. Omitting it (the pre-fix behavior) allowed an attacker to
+    /// add, rewrite, or remove the profile without invalidating a signature.
+    #[test]
+    fn canonicalization_includes_interoperability_profile() {
+        let mut with_profile = parse_document("sig-a");
+        with_profile.interoperability_profile =
+            Some(InteroperabilityProfile::new("shared_inventory_v1", 3));
+
+        let mut without_profile = parse_document("sig-b");
+        without_profile.interoperability_profile = None;
+
+        let bytes_with = canonicalize_trustgrant(&with_profile, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+        let bytes_without =
+            canonicalize_trustgrant(&without_profile, CanonicalizationProfile::Rfc8785)
+                .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+
+        assert_ne!(
+            bytes_with, bytes_without,
+            "documents differing only in interoperability_profile must canonicalize differently"
+        );
+
+        let serialized = std::str::from_utf8(bytes_with.as_slice())
+            .unwrap_or_else(|error| panic!("canonical bytes should be valid UTF-8 JSON: {error}"));
+        assert!(
+            serialized.contains(
+                "\"interoperability_profile\":{\"name\":\"shared_inventory_v1\",\"version\":3}"
+            ),
+            "profile must be emitted in canonical position, got: {serialized}"
+        );
+
+        assert_matches_oracle(&with_profile);
+        assert_matches_oracle(&without_profile);
+    }
+
+    /// A `None` profile is omitted entirely from the canonical form — matching
+    /// strict RFC 8785, which canonicalizes exactly the members present, and
+    /// keeping profile-less documents byte-identical to the pre-fix canonical
+    /// form.
+    #[test]
+    fn canonicalization_omits_profile_for_absent_profile() {
+        let raw_document = parse_document("sig-a");
+        let bytes = canonicalize_trustgrant(&raw_document, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|e| panic!("canonicalization should succeed: {e}"));
+        let serialized = std::str::from_utf8(bytes.as_slice())
+            .unwrap_or_else(|error| panic!("canonical bytes should be valid UTF-8 JSON: {error}"));
+
+        assert!(
+            !serialized.contains("interoperability_profile"),
+            "absent profile must be omitted from canonical bytes, got: {serialized}"
+        );
+
+        // The natural serde_jcs serialization (which skips the absent field)
+        // must agree without any patching.
         assert_matches_oracle(&raw_document);
     }
 
@@ -888,5 +974,45 @@ mod tests {
             .unwrap_or_else(|_| panic!("valid utf8"));
 
         assert!(output.contains(r"key\\with\nspecial\tchars\r"));
+    }
+
+    // ── multi-selector arrays and absent optional time windows ────────
+
+    #[test]
+    fn canonicalization_emits_commas_between_selectors() {
+        // A scope with two selectors forces the element-comma emission inside
+        // `write_selectors_field` so the RFC 8785 form stays byte-identical to
+        // the serde_jcs oracle.
+        let mut raw = parse_document("sig-a");
+        raw.target_scope = RawScope::new(
+            false,
+            Some(vec![
+                RawSelector::values("authority", vec!["https://target.example.com".into()]),
+                RawSelector::values("authority", vec!["https://other.example.com".into()]),
+            ]),
+            None,
+        );
+
+        assert_matches_oracle(&raw);
+    }
+
+    #[test]
+    fn canonicalization_emits_null_for_absent_time_window() {
+        // A `global_constraints` block without a `time` member must
+        // canonicalize to `"time":null` and still match the oracle.
+        let mut raw = parse_document("sig-a");
+        raw.global_constraints = Some(RawGlobalConstraints::new(None));
+
+        assert_matches_oracle(&raw);
+    }
+
+    #[test]
+    fn parse_document_helper_panics_on_unparseable_signature() {
+        // A signature containing a bare quote breaks the surrounding JSON so
+        // `RawTrustGrantDocument::parse_json_str` fails and the helper's
+        // error branch fires. `catch_unwind` keeps the assertion green while
+        // exercising the branch.
+        let outcome = std::panic::catch_unwind(|| parse_document("\""));
+        assert!(outcome.is_err(), "malformed signature should panic");
     }
 }

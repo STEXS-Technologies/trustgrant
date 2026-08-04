@@ -17,7 +17,13 @@ trustgrant-ownership = { path = "../trustgrant-ownership", version = "0.1.0" }
 trustgrant-ports = { path = "../trustgrant-ports", version = "0.1.0" }
 trustgrant-revocation = { path = "../trustgrant-revocation", version = "0.1.0" }
 chrono.workspace = true
+base64 = "0.22"
 compact_str = "0.9"
+ed25519-dalek = "2"
+hex = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
 itoa.workspace = true
 serde.workspace = true
 serde_jcs.workspace = true

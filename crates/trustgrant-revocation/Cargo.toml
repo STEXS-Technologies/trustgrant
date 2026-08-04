@@ -14,6 +14,7 @@ trustgrant-domain = { path = "../trustgrant-domain", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

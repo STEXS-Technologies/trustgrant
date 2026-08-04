@@ -229,17 +229,33 @@ impl ValidatedOwnershipTransitionDocument {
     /// Converts one verified ownership transition document into normalized
     /// runtime ownership state.
     ///
+    /// Enforces the temporal ordering invariant `accepted_at <= effective_at`:
+    /// a transition cannot take effect before the successor accepted it. This
+    /// is defense-in-depth on top of [`OwnershipTransitionVerifier`] (which
+    /// checks the same invariant during verification), so any record produced
+    /// from a validated document satisfies the invariant.
+    ///
     /// # Errors
     ///
     /// Returns [`TrustGrantError`] when the normalized record invariants are
-    /// violated.
+    /// violated, or when the successor's acceptance timestamp is later than the
+    /// transition's effective time.
     pub fn to_record(&self) -> Result<OwnershipTransitionRecord, TrustGrantError> {
-        OwnershipTransitionRecord::new(
+        // A transition cannot take effect before the successor accepted it.
+        if self.successor_acceptance().accepted_at() > self.effective_at {
+            return Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime);
+        }
+
+        // Carry the successor's acceptance timestamp onto the record so the
+        // chain verifier can enforce the same ordering invariant on every
+        // record path, including directly-constructed records.
+        OwnershipTransitionRecord::with_accepted_at(
             self.lineage.clone(),
             self.parties.clone(),
             self.resource_scope.clone(),
             self.time_window,
             self.effective_at,
+            self.successor_acceptance().accepted_at(),
         )
     }
 }
@@ -312,15 +328,21 @@ fn validate_transition_scope(
         MAX_RESOURCE_TYPES,
     )?;
 
-    raw.types
-        .into_iter()
-        .map(|(resource_type_name, raw_resource_type)| {
-            let resource_type_name = ResourceTypeName::new(resource_type_name)?;
-            let resource_scope = validate_transition_resource_type(raw_resource_type)?;
+    let mut types = BTreeMap::new();
+    for (resource_type_name, raw_resource_type) in raw.types {
+        let resource_type_name = ResourceTypeName::new(resource_type_name)?;
+        // Distinct wire keys can normalize to the same name (e.g. " item " and
+        // "item"). Reject the collision instead of silently merging (last-wins).
+        if types.contains_key(&resource_type_name) {
+            return Err(TrustGrantError::DuplicateResourceType {
+                resource_type: resource_type_name.as_str().to_owned(),
+            });
+        }
+        let resource_scope = validate_transition_resource_type(raw_resource_type)?;
+        types.insert(resource_type_name, resource_scope);
+    }
 
-            Ok((resource_type_name, resource_scope))
-        })
-        .collect()
+    Ok(types)
 }
 
 fn validate_transition_resource_type(
@@ -414,18 +436,194 @@ fn normalize_non_empty<'value>(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
+    use chrono::TimeZone;
+
     use super::{RawOwnershipTransitionDocument, ValidatedOwnershipTransitionDocument};
+    use trustgrant_error::limits::{
+        MAX_OWNERSHIP_TRANSITION_JSON_BYTES, MAX_RESOURCE_TYPES, MAX_SELECTOR_VALUE_BYTES,
+        MAX_SELECTORS_PER_SCOPE,
+    };
     use trustgrant_error::{TrustGrantError, limits::MAX_SELECTOR_VALUES_PER_SELECTOR};
+
+    /// The minimal valid transition JSON used as the base for edge-case tests.
+    fn base_transition_json() -> &'static str {
+        r#"{
+          "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
+          "version":0,
+          "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
+          "revision":1,
+          "supersedes_transition_id":null,
+          "origin_authority":"https://origin.example.com",
+          "from_authority":"https://origin.example.com",
+          "to_authority":"https://successor.example.com",
+          "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}},
+          "global_constraints":null,
+          "effective_at":"2026-04-07T12:00:00Z",
+          "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
+          "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+        }"#
+    }
+
+    fn fixed_timestamp(
+        year: i32,
+        month: u32,
+        day: u32,
+        hour: u32,
+        minute: u32,
+        second: u32,
+    ) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc
+            .with_ymd_and_hms(year, month, day, hour, minute, second)
+            .single()
+            .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+    }
+
+    fn parse_raw(json: &str) -> RawOwnershipTransitionDocument {
+        RawOwnershipTransitionDocument::parse_json_str(json).expect("raw transition should parse")
+    }
+
+    #[test]
+    fn parse_json_bytes_rejects_oversized_transition_document() {
+        let oversized = "a".repeat(MAX_OWNERSHIP_TRANSITION_JSON_BYTES + 1);
+        let result = RawOwnershipTransitionDocument::parse_json_bytes(oversized.as_bytes());
+        assert_eq!(
+            result,
+            Err(TrustGrantError::DocumentTooLarge {
+                document: "ownership_transition",
+                max_bytes: MAX_OWNERSHIP_TRANSITION_JSON_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_same_from_and_to_authority() {
+        let raw = parse_raw(&base_transition_json().replace(
+            r#""to_authority":"https://successor.example.com""#,
+            r#""to_authority":"https://origin.example.com""#,
+        ));
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::InvalidOwnershipTransitionParties)
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_too_many_resource_types() {
+        let types: Vec<String> = (0..=MAX_RESOURCE_TYPES)
+            .map(|index| {
+                format!(
+                    r#""type_{index}":{{"all":false,"allow":[{{"kind":"id","all":false,"values":["v_{index}"],"expressions":null}}],"deny":null}}"#
+                )
+            })
+            .collect();
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            &format!(r#""canonical_resource_scope":{{"types":{{{}}}}} "#, types.join(",")),
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "ownership_transition.resource_types",
+                max_items: MAX_RESOURCE_TYPES,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_resource_type_with_missing_allow() {
+        // all=false with allow:null must be rejected (no selectors to transfer).
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":null,"deny":null}}}"#,
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::InvalidOwnershipTransitionScope)
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_normalized_resource_type_collision() {
+        // "item" and " item " both normalize to the ResourceTypeName "item".
+        // The second wire key must not be silently dropped (last-wins).
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}," item ":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_2"],"expressions":null}],"deny":null}}}"#,
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::DuplicateResourceType {
+                resource_type: "item".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_too_many_selectors() {
+        let selectors: Vec<String> = (0..=MAX_SELECTORS_PER_SCOPE)
+            .map(|index| {
+                format!(r#"{{"kind":"id","all":false,"values":["v_{index}"],"expressions":null}}"#)
+            })
+            .collect();
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            &format!(
+                r#""canonical_resource_scope":{{"types":{{"item":{{"all":false,"allow":[{}],"deny":null}}}}}}"#,
+                selectors.join(",")
+            ),
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "ownership_transition.selectors",
+                max_items: MAX_SELECTORS_PER_SCOPE,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_oversized_selector_value() {
+        let oversized = "a".repeat(MAX_SELECTOR_VALUE_BYTES + 1);
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            &format!(
+                r#""canonical_resource_scope":{{"types":{{"item":{{"all":false,"allow":[{{"kind":"id","all":false,"values":["{oversized}"],"expressions":null}}],"deny":null}}}}}}"#
+            ),
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::StringTooLong {
+                field: "ownership_transition.selector_value",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+    }
 
     #[test]
     fn validated_transition_rejects_wildcard_scope() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -437,10 +635,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -452,11 +647,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_effective_at_outside_time_window() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -468,10 +663,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -483,11 +675,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_non_first_revision_without_supersedes() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":2,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -499,10 +691,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -518,9 +707,9 @@ mod tests {
             "a".repeat(trustgrant_error::limits::MAX_OWNERSHIP_TRANSITION_JSON_BYTES);
         let json = format!(
             r#"{{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -549,9 +738,9 @@ mod tests {
     fn parse_json_str_rejects_unknown_fields() {
         let result = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://issuer.example.com",
@@ -578,11 +767,11 @@ mod tests {
             .map(|index| format!("canonical_item_{index}"))
             .collect::<Vec<_>>()
             .join("\",\"");
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(&format!(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(&format!(
             r#"{{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -594,10 +783,7 @@ mod tests {
               "predecessor_signature":{{"key_id":"root-key-1","signature":"predecessor-signature"}},
               "successor_acceptance":{{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}}
             }}"#
-        )) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+)).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -611,12 +797,46 @@ mod tests {
     }
 
     #[test]
-    fn validated_to_record_round_trips_fields() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+    fn to_record_rejects_acceptance_after_effective_at() {
+        // F3: a transition cannot take effect before the successor accepted
+        // it. accepted_at (12:05) is after effective_at (12:00), so to_record
+        // must reject the document even though validation (which only checks
+        // scope/lineage/time-window invariants) succeeds.
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
+              "revision":1,
+              "supersedes_transition_id":null,
+              "origin_authority":"https://origin.example.com",
+              "from_authority":"https://origin.example.com",
+              "to_authority":"https://successor.example.com",
+              "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}},
+              "global_constraints":null,
+              "effective_at":"2026-04-07T12:00:00Z",
+              "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
+              "successor_acceptance":{"accepted_at":"2026-04-07T12:05:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+            }"#,
+).expect("raw transition should parse");
+
+        let validated = ValidatedOwnershipTransitionDocument::try_from(raw)
+            .expect("transition should validate");
+
+        assert_eq!(
+            validated.to_record(),
+            Err(TrustGrantError::InvalidOwnershipTransitionAcceptanceTime),
+            "to_record must reject an acceptance later than the effective time"
+        );
+    }
+
+    #[test]
+    fn validated_to_record_round_trips_fields() {
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
+            r#"{
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
+              "version":0,
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -628,28 +848,20 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
-        let validated = match ValidatedOwnershipTransitionDocument::try_from(raw) {
-            Ok(value) => value,
-            Err(error) => panic!("transition should validate: {error}"),
-        };
+        let validated = ValidatedOwnershipTransitionDocument::try_from(raw)
+            .expect("transition should validate");
 
-        let record = match validated.to_record() {
-            Ok(value) => value,
-            Err(error) => panic!("to_record should succeed: {error}"),
-        };
+        let record = validated.to_record().expect("to_record should succeed");
 
         assert_eq!(
             record.lineage().transition_id().to_string(),
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             record.lineage().transition_series_id().to_string(),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
         );
         assert_eq!(record.lineage().revision().get(), 1);
         assert!(record.lineage().supersedes_transition_id().is_none());
@@ -672,11 +884,11 @@ mod tests {
     #[test]
     fn validated_transition_accessors_return_expected_values() {
         // Use the same JSON pattern as validated_to_record_round_trips_fields
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://issuer.example.com",
@@ -688,15 +900,10 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
-        let validated = match ValidatedOwnershipTransitionDocument::try_from(raw) {
-            Ok(value) => value,
-            Err(error) => panic!("transition should validate: {error}"),
-        };
+        let validated = ValidatedOwnershipTransitionDocument::try_from(raw)
+            .expect("transition should validate");
 
         assert!(
             validated
@@ -732,11 +939,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_invalid_protocol_version() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":1,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -748,10 +955,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -760,11 +964,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_empty_resource_scope_types() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -776,10 +980,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -791,11 +992,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_selector_with_all_true() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -807,10 +1008,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -822,11 +1020,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_selector_with_expressions() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -838,10 +1036,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -853,11 +1048,11 @@ mod tests {
 
     #[test]
     fn validated_transition_rejects_selector_with_missing_values() {
-        let raw = match RawOwnershipTransitionDocument::parse_json_str(
+        let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -869,10 +1064,7 @@ mod tests {
               "predecessor_signature":{"key_id":"root-key-1","signature":"predecessor-signature"},
               "successor_acceptance":{"accepted_at":"2026-04-07T11:00:00Z","key_id":"successor-key-1","signature":"successor-signature"}
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("raw transition should parse: {error}"),
-        };
+).expect("raw transition should parse");
 
         let result = ValidatedOwnershipTransitionDocument::try_from(raw);
 
@@ -885,9 +1077,9 @@ mod tests {
     #[test]
     fn parse_json_bytes_accepts_valid_transition() {
         let json = r#"{
-            "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+            "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+            "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes_transition_id":null,
             "origin_authority":"https://origin.example.com",
@@ -904,9 +1096,46 @@ mod tests {
             .unwrap_or_else(|e| panic!("parse should be Ok: {e}"));
         assert_eq!(
             doc.transition_id,
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(doc.version, 0);
         assert_eq!(doc.origin_authority, "https://origin.example.com");
+    }
+
+    #[test]
+    fn transition_signature_accessors_expose_constructed_state() {
+        // The documented accessors on the predecessor signature, successor
+        // acceptance, and the validated document must expose the parsed state.
+        let raw = RawOwnershipTransitionDocument::parse_json_str(base_transition_json())
+            .expect("raw transition should parse");
+        let validated = ValidatedOwnershipTransitionDocument::try_from(raw)
+            .expect("transition should validate");
+
+        assert_eq!(
+            validated.effective_at(),
+            fixed_timestamp(2026, 4, 7, 12, 0, 0)
+        );
+        assert_eq!(
+            validated.predecessor_signature().signature(),
+            "predecessor-signature"
+        );
+        assert_eq!(
+            validated.successor_acceptance().signature(),
+            "successor-signature"
+        );
+    }
+
+    #[test]
+    fn validated_transition_rejects_empty_predecessor_signature() {
+        // normalize_non_empty rejects empty required string fields.
+        let raw = parse_raw(&base_transition_json().replace(
+            r#""signature":"predecessor-signature""#,
+            r#""signature":"  ""#,
+        ));
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField("predecessor_signature"))
+        );
     }
 }

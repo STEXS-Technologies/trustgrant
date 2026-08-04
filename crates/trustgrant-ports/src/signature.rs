@@ -134,6 +134,28 @@ pub trait SignatureVerifier {
     /// - Return `Err(SignatureVerificationFailed)` for any verification failure
     /// - NOT reveal which specific check failed (key mismatch vs signature mismatch)
     ///
+    /// # Encoding and Length Validation
+    ///
+    /// The core supports `ed25519` only. The verification pipeline runs
+    /// `validate_signature_encoding` before this port is reached and rejects
+    /// unknown algorithms there as a hard error, so in practice this port only
+    /// ever receives `ed25519` signatures. Defense-in-depth: the verifier MUST
+    /// still validate the encoding and length before attempting any
+    /// cryptographic operation and fail closed:
+    /// - The `request.signature()` string MUST decode as valid standard base64.
+    /// - The decoded bytes MUST have the exact length required by the
+    ///   `request.algorithm()` (`64` bytes for `ed25519`).
+    /// - The `request.public_key()` string MUST decode as valid standard
+    ///   base64 and decode to the exact length required by
+    ///   `request.algorithm()` (`32` bytes for `ed25519`).
+    /// - Unknown or unsupported algorithms, encodings, or lengths MUST be
+    ///   rejected with `Err(SignatureVerificationFailed)` — never silently
+    ///   accepted.
+    ///
+    /// Future algorithm support requires first relaxing the in-core
+    /// `validate_signature_encoding` gate that rejects any algorithm other
+    /// than `ed25519`; the port contract alone does not admit new algorithms.
+    ///
     /// The current TrustGrant core presents one already-resolved effective
     /// signer binding per verification call. Profile-specific signer models
     /// such as threshold, multisig, contract-managed, or chain-backed proofs
@@ -177,7 +199,7 @@ mod tests {
         let key_record = AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key-data",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -408,7 +430,10 @@ mod tests {
         );
 
         let public_key = request.public_key();
-        assert_eq!(public_key.as_str(), "base64-public-key-data");
+        assert_eq!(
+            public_key.as_str(),
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="
+        );
     }
 
     #[test]

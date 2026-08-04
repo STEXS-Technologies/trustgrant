@@ -11,7 +11,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json.workspace = true
+serde_jcs.workspace = true
 chrono.workspace = true
+base64 = "0.22"
+ed25519-dalek = "2"
 
 [dependencies.trustgrant]
 path = "../crates/trustgrant"
@@ -110,6 +113,12 @@ doc = false
 [[bin]]
 name = "fuzz_draft_serialize"
 path = "fuzz_targets/fuzz_draft_serialize.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_draft_builder"
+path = "fuzz_targets/fuzz_draft_builder.rs"
 test = false
 doc = false
 

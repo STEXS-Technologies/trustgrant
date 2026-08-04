@@ -1,3 +1,7 @@
+use base64::Engine;
+use base64::alphabet::STANDARD as B64_STANDARD_ALPHABET;
+use base64::engine::general_purpose::GeneralPurpose;
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig};
 use tracing;
 
 use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
@@ -16,15 +20,25 @@ use super::signature::{SignatureVerificationRequest, SignatureVerifier};
 use super::{VerificationMetadata, VerifiedTrustGrant};
 use trustgrant_domain::CanonicalizationProfile;
 
+/// Tolerant standard-base64 decoder that accepts both padded and unpadded
+/// input (JOSE/JWK interop).
+const TOLERANT_STANDARD_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &B64_STANDARD_ALPHABET,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
 /// The output of a successful verification pipeline.
 ///
-/// Contains both the [`VerifiedTrustGrant`] (validated document +
-/// verification metadata) and the canonical signable bytes that were used
-/// for signature verification.
+/// Contains the [`VerifiedTrustGrant`] (validated document + verification
+/// metadata), the canonical signable bytes that were used for signature
+/// verification, and the original wire document that was verified. The wire
+/// document is retained so persistence layers can bind the signed content to
+/// the canonical bytes (see [`VerifiedTrustGrantRecord`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationArtifacts {
     verified_grant: VerifiedTrustGrant,
     canonical_bytes: CanonicalTrustGrantBytes,
+    wire_document: RawTrustGrantDocument,
 }
 
 impl VerificationArtifacts {
@@ -37,6 +51,13 @@ impl VerificationArtifacts {
     #[must_use]
     pub const fn canonical_bytes(&self) -> &CanonicalTrustGrantBytes {
         &self.canonical_bytes
+    }
+
+    /// The original wire document that was verified. Retained so persisted
+    /// records can bind the signed document content to the canonical bytes.
+    #[must_use]
+    pub const fn wire_document(&self) -> &RawTrustGrantDocument {
+        &self.wire_document
     }
 }
 
@@ -271,13 +292,22 @@ impl VerificationPipeline {
             context.verified_at(),
         )?;
         let revocation = if requires_revocation_check(&validated_document) {
-            VerifiedRevocationState::Checked(
-                sources.revocation_source().resolve_revocation_record(
-                    &validated_document,
-                    &signer_binding,
-                    context,
-                )?,
-            )
+            let record = sources.revocation_source().resolve_revocation_record(
+                &validated_document,
+                &signer_binding,
+                context,
+            )?;
+
+            // Mirror the bundle-path grant-binding check: a revocation record
+            // resolved for a DIFFERENT grant (e.g. a misrouted adapter or
+            // cache) must never satisfy this document's revocation check,
+            // otherwise the grant could evaluate as allowed without its own
+            // status being verified.
+            if record.trustgrant_id() != validated_document.lineage().trustgrant_id() {
+                return Err(TrustGrantError::RevocationProofGrantMismatch);
+            }
+
+            VerifiedRevocationState::Checked(record)
         } else {
             VerifiedRevocationState::NonRevocable
         };
@@ -307,8 +337,17 @@ fn verify_impl(
 
     ensure_metadata_matches_document(&metadata, &validated_document, canonical_profile)?;
     ensure_revocation_state_matches_document(&metadata, &validated_document)?;
-    ensure_revocation_state_is_acceptable(&metadata)?;
+    ensure_revocation_state_is_acceptable(&metadata, &validated_document)?;
     tracing::debug!(trustgrant_id = %tg_id, "metadata_consistent");
+
+    // Fail closed on malformed or wrong-length signature material before
+    // delegating to the `SignatureVerifier` port. Unknown algorithms are
+    // rejected in-core here (fail-closed), so the port only ever receives
+    // `ed25519` signatures in practice.
+    validate_signature_encoding(
+        validated_document.signature(),
+        metadata.signer_binding().key_record().algorithm().as_str(),
+    )?;
 
     let signature_request = SignatureVerificationRequest::new(
         canonical_bytes.as_slice(),
@@ -324,6 +363,7 @@ fn verify_impl(
     Ok(VerificationArtifacts {
         verified_grant: VerifiedTrustGrant::new(validated_document, metadata),
         canonical_bytes,
+        wire_document: raw_document.clone(),
     })
 }
 
@@ -333,12 +373,47 @@ fn requires_revocation_check(document: &ValidatedTrustGrantDocument) -> bool {
         .is_some_and(|revocation| revocation.revocable())
 }
 
+/// Validates that a document signature is well-formed base64 and decodes to
+/// the byte length expected for the resolved signature algorithm.
+///
+/// The check is fail-closed: only `ed25519` is supported in-core, unknown
+/// algorithms are rejected outright (the `SignatureVerifier` port contract is
+/// not relied on to reject them), and algorithm names are matched
+/// case-insensitively so that `Ed25519` cannot bypass the length validation.
+/// Both padded and unpadded standard base64 are accepted (JOSE/JWK interop).
+///
+/// # Errors
+///
+/// Returns [`TrustGrantError::SignatureVerificationFailed`] when the signature
+/// is not valid base64, does not decode to the expected length, or the
+/// resolved algorithm is not supported.
+fn validate_signature_encoding(signature: &str, algorithm: &str) -> Result<(), TrustGrantError> {
+    let expected_length = match algorithm.to_ascii_lowercase().as_str() {
+        "ed25519" => 64,
+        // Fail closed on unsupported algorithms instead of deferring to the
+        // `SignatureVerifier` port: the persisted path rejects unknown
+        // algorithms as a hard error, and first-pass verification must apply
+        // the same doctrine.
+        _ => return Err(TrustGrantError::SignatureVerificationFailed),
+    };
+
+    let decoded = TOLERANT_STANDARD_BASE64
+        .decode(signature)
+        .map_err(|_error| TrustGrantError::SignatureVerificationFailed)?;
+
+    if decoded.len() != expected_length {
+        return Err(TrustGrantError::SignatureVerificationFailed);
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::panic)]
 mod tests {
     use chrono::{TimeZone, Utc};
 
-    use super::VerificationPipeline;
+    use super::{VerificationPipeline, validate_signature_encoding};
     use crate::bundle::{BundleRevocationProof, TrustGrantProofBundle};
     use crate::signature::{SignatureVerificationRequest, SignatureVerifier};
     use crate::{VerificationMetadata, VerificationPosture};
@@ -347,7 +422,7 @@ mod tests {
     use trustgrant_document::RawOwnershipTransitionDocument;
     use trustgrant_document::RawTrustGrantDocument;
     use trustgrant_document::{ValidatedPrincipal, ValidatedTrustGrantDocument};
-    use trustgrant_domain::{AuthorityId, KeyId};
+    use trustgrant_domain::{AuthorityId, KeyId, TrustGrantId};
     use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
     use trustgrant_error::TrustGrantError;
     use trustgrant_ports::{
@@ -359,6 +434,13 @@ mod tests {
         VerifiedRevocationState,
     };
     use trustgrant_revocation::{RevocationFreshnessPolicy, parse_revocation_status_proof};
+
+    /// A 64-byte base64-encoded ed25519 signature placeholder.
+    const VALID_ED25519_SIGNATURE: &str =
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+    /// A different 64-byte base64-encoded signature (same length, wrong value).
+    const WRONG_ED25519_SIGNATURE: &str =
+        "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
     #[derive(Debug, Default)]
     struct FakeSignatureVerifier;
@@ -384,11 +466,38 @@ mod tests {
     impl RevocationProofSource for FakeRevocationSource {
         fn resolve_revocation_record(
             &self,
+            document: &ValidatedTrustGrantDocument,
+            _signer_binding: &ResolvedSignerBinding,
+            context: VerificationContext,
+        ) -> Result<RevocationRecord, TrustGrantError> {
+            RevocationRecord::for_grant(
+                document.lineage().trustgrant_id(),
+                RevocationStatus::Active,
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                context.verified_at(),
+                fixed_timestamp(2026, 4, 7, 12, 5, 0),
+            )
+        }
+    }
+
+    /// A revocation source that misroutes a record for a DIFFERENT grant into
+    /// the verification of the document — the exact failure the pipeline's
+    /// post-resolution grant-binding check must reject.
+    #[derive(Debug, Default)]
+    struct MismatchedRevocationSource;
+
+    impl RevocationProofSource for MismatchedRevocationSource {
+        fn resolve_revocation_record(
+            &self,
             _document: &ValidatedTrustGrantDocument,
             _signer_binding: &ResolvedSignerBinding,
             context: VerificationContext,
         ) -> Result<RevocationRecord, TrustGrantError> {
-            RevocationRecord::new(
+            let other_grant_id: trustgrant_domain::TrustGrantId =
+                "tg_123e4567-e89b-42d3-a456-426614179999".parse()?;
+            RevocationRecord::for_grant(
+                other_grant_id,
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -416,7 +525,7 @@ mod tests {
             &self,
             request: &SignatureVerificationRequest<'_>,
         ) -> Result<(), TrustGrantError> {
-            if request.signature() == "valid-signature"
+            if request.signature() == VALID_ED25519_SIGNATURE
                 && request.key_id().as_str() == "root-key-1"
                 && request.algorithm().as_str() == "ed25519"
                 && request.signature_profile().format().as_str() == "jcs+ed25519"
@@ -437,7 +546,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -467,6 +577,15 @@ mod tests {
         )
     }
 
+    /// The grant id carried by the `valid_json` fixture document; revocation
+    /// records built for pipeline fixtures must be bound to this grant so the
+    /// revocation-state binding check accepts them.
+    fn fixture_grant_id() -> TrustGrantId {
+        "tg_123e4567-e89b-42d3-a456-426614174000"
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture grant id should parse: {error}"))
+    }
+
     fn signer_binding() -> ResolvedSignerBinding {
         ResolvedSignerBinding::new(
             match AuthorityId::new("https://issuer.example.com") {
@@ -476,7 +595,7 @@ mod tests {
             match AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
             ) {
@@ -502,9 +621,9 @@ mod tests {
     fn json_with_revocation(signature: &str, revocable: bool) -> String {
         format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -527,7 +646,7 @@ mod tests {
     fn verification_pipeline_returns_verified_grant_and_canonical_bytes() {
         let pipeline = VerificationPipeline::new();
         let artifacts = match pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             metadata(),
         ) {
@@ -541,7 +660,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             artifacts
@@ -564,7 +683,7 @@ mod tests {
     fn verification_pipeline_rejects_invalid_signature() {
         let pipeline = VerificationPipeline::new();
         let result = pipeline.verify_json_str(
-            &valid_json("wrong-signature"),
+            &valid_json(WRONG_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             metadata(),
         );
@@ -583,7 +702,7 @@ mod tests {
                 match AuthorityKeyRecord::new(
                     "other-key",
                     "ed25519",
-                    "base64-public-key",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     fixed_timestamp(2026, 4, 7, 12, 0, 0),
                     fixed_timestamp(2026, 4, 8, 12, 0, 0),
                 ) {
@@ -601,7 +720,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             mismatched_metadata,
         );
@@ -618,7 +737,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -632,7 +752,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             stale_metadata,
         );
@@ -649,7 +769,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -663,7 +784,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             cached_metadata,
         );
@@ -683,7 +804,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ProofBundle,
                     ProofFinality::Observed,
@@ -697,7 +819,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             cached_metadata,
         );
@@ -720,7 +842,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &non_revocable_json("valid-signature"),
+            &non_revocable_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             metadata,
         );
@@ -732,7 +854,7 @@ mod tests {
     fn verification_pipeline_rejects_checked_revocation_for_non_revocable_grant() {
         let pipeline = VerificationPipeline::new();
         let result = pipeline.verify_json_str(
-            &non_revocable_json("valid-signature"),
+            &non_revocable_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             metadata(),
         );
@@ -747,7 +869,7 @@ mod tests {
     fn verification_pipeline_resolves_metadata_from_sources() {
         let pipeline = VerificationPipeline::new();
         let artifacts = match pipeline.verify_json_str_with_sources(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             VerificationSources::new(
                 &FakeDiscoverySource,
@@ -774,11 +896,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn verification_pipeline_rejects_mismatched_revocation_grant_binding() {
+        // The revocation source returns a fresh Active record for a DIFFERENT
+        // grant. The pipeline must reject it with the dedicated
+        // RevocationProofGrantMismatch error instead of accepting it, which
+        // would let the document evaluate as allowed without its own
+        // revocation status being checked.
+        let pipeline = VerificationPipeline::new();
+        let result = pipeline.verify_json_str_with_sources(
+            &valid_json(VALID_ED25519_SIGNATURE),
+            &FakeSignatureVerifier,
+            VerificationSources::new(
+                &FakeDiscoverySource,
+                &MismatchedRevocationSource,
+                &FakeOwnershipSource,
+            ),
+            verification_context(),
+        );
+
+        assert_eq!(result, Err(TrustGrantError::RevocationProofGrantMismatch));
+    }
+
     fn proof_bundle() -> TrustGrantProofBundle {
         let discovery_document = match parse_authority_discovery_document(
             r#"{
                 "authority_id":"https://issuer.example.com",
-                "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-public-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+                "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
                 "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
                 "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -789,7 +933,7 @@ mod tests {
 
         let revocation_proof = BundleRevocationProof::new(
             match parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
             ) {
                 Ok(proof) => proof,
                 Err(error) => panic!("revocation proof should parse: {error}"),
@@ -820,7 +964,7 @@ mod tests {
     #[test]
     fn verification_pipeline_accepts_valid_json_bytes() {
         let pipeline = VerificationPipeline::new();
-        let bytes = valid_json("valid-signature").into_bytes();
+        let bytes = valid_json(VALID_ED25519_SIGNATURE).into_bytes();
 
         let artifacts = match pipeline.verify_json_bytes(&bytes, &FakeSignatureVerifier, metadata())
         {
@@ -834,14 +978,15 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
     #[test]
     fn verification_pipeline_accepts_raw_document() {
         let pipeline = VerificationPipeline::new();
-        let raw = match RawTrustGrantDocument::parse_json_str(&valid_json("valid-signature")) {
+        let raw = match RawTrustGrantDocument::parse_json_str(&valid_json(VALID_ED25519_SIGNATURE))
+        {
             Ok(doc) => doc,
             Err(error) => panic!("parsing should succeed: {error}"),
         };
@@ -858,14 +1003,14 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
     #[test]
     fn verification_pipeline_accepts_valid_json_bytes_with_sources() {
         let pipeline = VerificationPipeline::new();
-        let bytes = valid_json("valid-signature").into_bytes();
+        let bytes = valid_json(VALID_ED25519_SIGNATURE).into_bytes();
 
         let artifacts = match pipeline.verify_json_bytes_with_sources(
             &bytes,
@@ -898,7 +1043,7 @@ mod tests {
         let bundle = proof_bundle();
 
         let artifacts = match pipeline.verify_json_str_with_bundle(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             &bundle,
             verification_context(),
@@ -922,7 +1067,7 @@ mod tests {
     fn verification_pipeline_accepts_valid_json_bytes_with_proof_bundle() {
         let pipeline = VerificationPipeline::new();
         let bundle = proof_bundle();
-        let bytes = valid_json("valid-signature").into_bytes();
+        let bytes = valid_json(VALID_ED25519_SIGNATURE).into_bytes();
 
         let artifacts = match pipeline.verify_json_bytes_with_bundle(
             &bytes,
@@ -957,7 +1102,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ProofBundle,
                     ProofFinality::Unknown,
@@ -971,7 +1117,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             cached_metadata,
         );
@@ -987,7 +1133,7 @@ mod tests {
         // Grant with not_before at Unix epoch (1970-01-01T00:00:00Z),
         // not_after far in the future → should verify successfully.
         let pipeline = VerificationPipeline::new();
-        let json = r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","version":0,"grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},"global_constraints":{"time":{"not_before":"1970-01-01T00:00:00Z","not_after":"2099-12-31T23:59:59Z"}},"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"1970-01-01T00:00:00Z","signature":"valid-signature"}"#;
+        let json = r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","version":0,"grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},"global_constraints":{"time":{"not_before":"1970-01-01T00:00:00Z","not_after":"2099-12-31T23:59:59Z"}},"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"1970-01-01T00:00:00Z","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}"#;
 
         let artifacts = pipeline
             .verify_json_str(json, &FakeSignatureVerifier, metadata())
@@ -999,7 +1145,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
@@ -1012,7 +1158,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ChainState,
                     ProofFinality::Finalized,
@@ -1026,7 +1173,7 @@ mod tests {
         );
 
         let result = pipeline.verify_json_str(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             online_metadata,
         );
@@ -1096,7 +1243,7 @@ mod tests {
         // triggers revocation resolution which returns MissingRevocationProof.
         let bundle = bundle_with_discovery_only();
         let result = pipeline.verify_json_str_with_bundle(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             &bundle,
             verification_context(),
@@ -1109,7 +1256,7 @@ mod tests {
     fn verify_json_bytes_with_bundle_propagates_missing_revocation() {
         let pipeline = VerificationPipeline::new();
         let bundle = bundle_with_discovery_only();
-        let bytes = valid_json("valid-signature").into_bytes();
+        let bytes = valid_json(VALID_ED25519_SIGNATURE).into_bytes();
         let result = pipeline.verify_json_bytes_with_bundle(
             &bytes,
             &FakeSignatureVerifier,
@@ -1125,7 +1272,7 @@ mod tests {
         let pipeline = VerificationPipeline::new();
         let empty_bundle = TrustGrantProofBundle::new();
         let result = pipeline.verify_json_str_with_bundle(
-            &valid_json("valid-signature"),
+            &valid_json(VALID_ED25519_SIGNATURE),
             &FakeSignatureVerifier,
             &empty_bundle,
             verification_context(),
@@ -1146,7 +1293,7 @@ mod tests {
             r#"{{
               "trustgrant_id":"",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -1172,7 +1319,7 @@ mod tests {
         let discovery_document = match parse_authority_discovery_document(
             r#"{
                 "authority_id":"https://issuer.example.com",
-                "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-public-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+                "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
                 "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
                 "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -1212,7 +1359,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                RevocationRecord::new(
+                RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Snapshot, // non-live source required for offline posture
                     ProofFinality::Finalized,
@@ -1224,7 +1372,7 @@ mod tests {
         );
         let artifacts = VerificationPipeline::new()
             .verify_json_str(
-                valid_json("valid-signature").as_str(),
+                valid_json(VALID_ED25519_SIGNATURE).as_str(),
                 &FakeSignatureVerifier,
                 metadata,
             )
@@ -1242,7 +1390,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                RevocationRecord::new(
+                RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -1254,11 +1403,91 @@ mod tests {
         );
         let artifacts = VerificationPipeline::new()
             .verify_json_str(
-                valid_json("valid-signature").as_str(),
+                valid_json(VALID_ED25519_SIGNATURE).as_str(),
                 &FakeSignatureVerifier,
                 metadata,
             )
             .unwrap_or_else(|error| panic!("exact fresh_until boundary should succeed: {error}"));
         assert!(!artifacts.canonical_bytes().as_slice().is_empty());
+    }
+
+    // ── signature-encoding validation (V3/V4) ─────────────────────────
+
+    #[test]
+    fn signature_encoding_accepts_valid_ed25519_signature() {
+        let result = validate_signature_encoding(VALID_ED25519_SIGNATURE, "ed25519");
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn signature_encoding_rejects_wrong_length_signature() {
+        // "YWJj" decodes to 3 bytes — not the 64 bytes required for ed25519.
+        let result = validate_signature_encoding("YWJj", "ed25519");
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn signature_encoding_rejects_invalid_base64() {
+        let result = validate_signature_encoding("not-base64-!!", "ed25519");
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn signature_encoding_is_case_insensitive_on_algorithm() {
+        // "Ed25519" must receive the same 64-byte length validation as
+        // "ed25519" so mixed-case declarations cannot bypass the check.
+        let valid = validate_signature_encoding(VALID_ED25519_SIGNATURE, "Ed25519");
+        assert_eq!(valid, Ok(()));
+
+        let wrong_length = validate_signature_encoding("YWJj", "Ed25519");
+        assert_eq!(
+            wrong_length,
+            Err(TrustGrantError::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn signature_encoding_accepts_unpadded_base64() {
+        // Unpadded base64 of the same 64-byte value must be accepted.
+        let unpadded = VALID_ED25519_SIGNATURE.trim_end_matches('=');
+        let result = validate_signature_encoding(unpadded, "ed25519");
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn signature_encoding_rejects_unknown_algorithm() {
+        // Unknown algorithms fail closed on the first-pass encoding check,
+        // matching the persisted rehydration path: a renamed algorithm must
+        // never skip base64/length validation.
+        let result = validate_signature_encoding("not-base64-!!", "rsa");
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+
+        let empty_result = validate_signature_encoding("", "rsa");
+        assert_eq!(
+            empty_result,
+            Err(TrustGrantError::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn verification_pipeline_rejects_malformed_signature_encoding() {
+        // A document whose signature is not decodable base64 fails the
+        // fail-closed encoding check before reaching the verifier port.
+        let pipeline = VerificationPipeline::new();
+        let result = pipeline.verify_json_str(
+            &valid_json("not-base64-!!"),
+            &FakeSignatureVerifier,
+            metadata(),
+        );
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn verification_pipeline_rejects_wrong_length_signature() {
+        // "YWJj" decodes to 3 bytes — the wrong length for an ed25519 key.
+        let pipeline = VerificationPipeline::new();
+        let result =
+            pipeline.verify_json_str(&valid_json("YWJj"), &FakeSignatureVerifier, metadata());
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
     }
 }

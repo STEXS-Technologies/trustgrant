@@ -4,9 +4,10 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use trustgrant::{
-    AuthorityId, CustomOperationName, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    MintContext, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
-    ResourceRef, TemplateRef, VerifiedRevocationState,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, CustomOperationName,
+    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor,
+    IntentId, MintContext, MutationRequest, RequestedCapability, RequestedOperation,
+    ResourceBinding, ResourceContext, ResourceRef, TemplateRef, VerifiedRevocationState,
     discovery::{
         AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
     },
@@ -52,7 +53,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             ts("2026-01-01T00:00:00Z"),
             ts("2027-01-01T00:00:00Z"),
         )
@@ -108,7 +109,7 @@ fn make_grant_json(overrides: &[(&str, serde_json::Value)]) -> String {
             "post_revocation_effect": "block_all"
         },
         "issued_at": "2026-04-07T12:00:00Z",
-        "signature": "base64-signature",
+        "signature": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
         "issuer_principal": { "kind": "service", "id": "issuer-worker" }
     });
 
@@ -140,12 +141,77 @@ fn wrap_grant(doc: ValidatedTrustGrantDocument) -> VerifiedTrustGrant {
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
                     ts("2026-06-15T12:00:00Z"),
-                    ts("2026-06-15T12:00:00Z"),
+                    // Far-future freshness: the reference executor re-stamps
+                    // evaluated_at to its own clock (Utc::now()).
+                    ts("2099-01-01T00:00:00Z"),
                 )
                 .unwrap_or_else(|e| panic!("revocation record: {e}")),
             ),
         ),
     )
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|e| panic!("actor should be valid: {e}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5).
+///
+/// `seed_count` placeholder mints (quantity 1, same principal) advance the
+/// executor's authoritative counters before the request itself is evaluated,
+/// so counter-sensitive outcomes remain reachable.
+fn mint_outcome(doc_json: &str, request: EvaluationRequest, seed_count: u64) -> EvaluationOutcome {
+    let validated = parse_and_validate(doc_json);
+    let grant = wrap_grant(validated);
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    for index in 0..seed_count {
+        let seed = MutationRequest::try_from(
+            request
+                .clone()
+                .with_mint_context_for_testing(MintContext::new(0, 0))
+                .with_intent_id(
+                    IntentId::new(format!("conformance-seed-{index}"))
+                        .unwrap_or_else(|e| panic!("seed intent should be valid: {e}")),
+                )
+                .verify_selectors(),
+        )
+        .unwrap_or_else(|e| panic!("seed mutation should build: {e}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+        let _ = executor
+            .authorize_and_execute(&grant, seed, |_, _| Ok(()))
+            .unwrap_or_else(|e| panic!("seed execution should not error: {e}"));
+    }
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap_or_else(|e| panic!("mutation should build: {e}"))
+    .with_actor(actor())
+    .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(&grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|e| panic!("executor should not error: {e}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn make_recognize_request(target: &str, audience: &str, namespace: &str) -> EvaluationRequest {
@@ -196,6 +262,8 @@ fn make_custom_op_request(
         ts("2026-06-15T12:00:00Z"),
     )
     .unwrap_or_else(|e| panic!("evaluation request: {e}"))
+    // Custom operations are state-changing; selectors must be marked verified.
+    .verify_selectors()
 }
 
 fn evaluate_json(doc_json: &str, request: &EvaluationRequest) -> EvaluationOutcome {
@@ -232,7 +300,7 @@ fn conformance_s2_5_supersedes_must_be_same_series() {
         ("revision", json!(2)),
         (
             "supersedes",
-            json!("tg_00000000-0000-0000-0000-000000000000"),
+            json!("tg_00000000-0000-4000-8000-000000000000"),
         ),
     ]);
     let raw =
@@ -382,7 +450,7 @@ fn conformance_s4_missing_signature_rejected() {
     // Spec Section 4: "signature is a required field (not optional)"
     // serde will reject missing signature because the field has no Option wrapper
     let json = make_grant_json(&[]);
-    let modified = json.replace("\"signature\":\"base64-signature\",", "");
+    let modified = json.replace("\"signature\":\"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==\",", "");
     let result = RawTrustGrantDocument::parse_json_str(&modified);
     assert!(
         result.is_err(),
@@ -695,10 +763,14 @@ fn conformance_s6_1_v0_compat_operations_null_denies_mint() {
         .unwrap_or_else(|e| panic!("namespace selector: {e}"));
     let request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(
-            AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|e| panic!("origin: {e}")),
-        )),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(
+                AuthorityId::new("https://issuer.example.com")
+                    .unwrap_or_else(|e| panic!("origin: {e}")),
+                "sword-v1",
+            )
+            .unwrap_or_else(|e| panic!("template ref: {e}")),
+        ),
         AuthorityId::new("https://target.example.com").unwrap_or_else(|e| panic!("target: {e}")),
         AuthorityId::new("https://audience.example.com")
             .unwrap_or_else(|e| panic!("audience: {e}")),
@@ -708,7 +780,7 @@ fn conformance_s6_1_v0_compat_operations_null_denies_mint() {
     .unwrap_or_else(|e| panic!("request: {e}"))
     .with_mint_context_for_testing(MintContext::new(0, 0))
     .verify_selectors();
-    let outcome = evaluate_json(&json, &request);
+    let outcome = mint_outcome(&json, request, 0);
     assert_eq!(
         outcome.decision().deny_reason(),
         Some(EvaluationDenyReason::OperationDenied),
@@ -769,6 +841,9 @@ fn conformance_s6_1_reserved_names_rejected_as_custom() {
 #[test]
 fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
     // Spec Section 6.1: "With explicit operations: allow is primary, deny is subtractive"
+    // NOTE: an operation listed in BOTH allow and deny is rejected at
+    // validation (OverlappingOperationAllowDeny), so the subtractive-deny
+    // scenario is expressed with a disjoint deny list here.
     let json = make_grant_json(&[
         ("capabilities", json!({ "recognize": false, "mint": false })),
         (
@@ -782,7 +857,7 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
                         "capabilities": { "recognize": null, "mint": null },
                         "constraints": { "minting": { "max_total": null, "max_per_user": null }, "audience_scope": null },
                     "operations": {
-                        "allow": ["custom:op1", "custom:op2"],
+                        "allow": ["custom:op2"],
                         "deny": ["custom:op1"]
                     }
                     }
@@ -810,14 +885,15 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
         resource2,
         ts("2026-06-15T12:00:00Z"),
     )
-    .unwrap_or_else(|e| panic!("request: {e}"));
+    .unwrap_or_else(|e| panic!("request: {e}"))
+    .verify_selectors();
     let outcome2 = evaluate_json(&json, &request2);
     assert!(
         outcome2.decision().is_allowed(),
         "custom:op2 should be allowed"
     );
 
-    // Denied op should be rejected despite being in allow list
+    // Denied op should be rejected (it is in the deny list and not allowed)
     let op1 = CustomOperationName::new("custom:op1").unwrap_or_else(|e| panic!("custom op1: {e}"));
     let mut resource1 =
         ResourceContext::new("item").unwrap_or_else(|e| panic!("resource context: {e}"));
@@ -837,7 +913,8 @@ fn conformance_s6_1_explicit_operations_allow_primary_deny_subtractive() {
         resource1,
         ts("2026-06-15T12:00:00Z"),
     )
-    .unwrap_or_else(|e| panic!("request: {e}"));
+    .unwrap_or_else(|e| panic!("request: {e}"))
+    .verify_selectors();
     let outcome1 = evaluate_json(&json, &request1);
     assert_eq!(
         outcome1.decision().deny_reason(),
@@ -891,7 +968,7 @@ fn conformance_s7_selector_all_false_at_least_one_non_empty() {
         "target_scope",
         json!({
             "all": false,
-            "allow": [{"kind": "authority", "all": false, "values": ["x"], "expressions": null}],
+            "allow": [{"kind": "authority", "all": false, "values": ["https://target.example.com"], "expressions": null}],
             "deny": null
         }),
     )]);
@@ -1065,7 +1142,7 @@ fn conformance_s9_audience_scope_override_replaces_default() {
                 {
                     "authority_id": "https://audience-a.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1084,7 +1161,7 @@ fn conformance_s9_audience_scope_override_replaces_default() {
                                 {
                                     "authority_id": "https://audience-b.example.com",
                                     "scope": { "all": true, "allow": null, "deny": null },
-                                    "principal_scope": null
+                                    "principal_scope": { "all": true, "allow": null, "deny": null }
                                 }
                             ]
                         },
@@ -1131,7 +1208,7 @@ fn conformance_s9_empty_audience_scope_on_type_uses_default() {
                 {
                     "authority_id": "https://audience.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1241,12 +1318,12 @@ fn conformance_s9_multiple_audience_entries() {
                 {
                     "authority_id": "https://audience-a.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 },
                 {
                     "authority_id": "https://audience-b.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1458,10 +1535,14 @@ fn conformance_s11_per_type_capability_overrides_global() {
         .unwrap_or_else(|e| panic!("namespace selector: {e}"));
     let request_mint = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(
-            AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|e| panic!("origin: {e}")),
-        )),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(
+                AuthorityId::new("https://issuer.example.com")
+                    .unwrap_or_else(|e| panic!("origin: {e}")),
+                "sword-v1",
+            )
+            .unwrap_or_else(|e| panic!("template ref: {e}")),
+        ),
         AuthorityId::new("https://target.example.com").unwrap_or_else(|e| panic!("target: {e}")),
         AuthorityId::new("https://audience.example.com")
             .unwrap_or_else(|e| panic!("audience: {e}")),
@@ -1471,7 +1552,7 @@ fn conformance_s11_per_type_capability_overrides_global() {
     .unwrap_or_else(|e| panic!("request: {e}"))
     .with_mint_context_for_testing(MintContext::new(0, 0))
     .verify_selectors();
-    let outcome_disabled = evaluate_json(&json_disabled, &request_mint);
+    let outcome_disabled = mint_outcome(&json_disabled, request_mint, 0);
     assert_eq!(
         outcome_disabled.decision().deny_reason(),
         Some(EvaluationDenyReason::CapabilityDisabled),
@@ -1504,10 +1585,14 @@ fn conformance_s11_per_type_capability_overrides_global() {
         .unwrap_or_else(|e| panic!("namespace selector: {e}"));
     let request_mint2 = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(
-            AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|e| panic!("origin: {e}")),
-        )),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(
+                AuthorityId::new("https://issuer.example.com")
+                    .unwrap_or_else(|e| panic!("origin: {e}")),
+                "sword-v1",
+            )
+            .unwrap_or_else(|e| panic!("template ref: {e}")),
+        ),
         AuthorityId::new("https://target.example.com").unwrap_or_else(|e| panic!("target: {e}")),
         AuthorityId::new("https://audience.example.com")
             .unwrap_or_else(|e| panic!("audience: {e}")),
@@ -1517,7 +1602,7 @@ fn conformance_s11_per_type_capability_overrides_global() {
     .unwrap_or_else(|e| panic!("request: {e}"))
     .with_mint_context_for_testing(MintContext::new(0, 0))
     .verify_selectors();
-    let outcome_global_false = evaluate_json(&json_global_false, &request_mint2);
+    let outcome_global_false = mint_outcome(&json_global_false, request_mint2, 0);
     assert_eq!(
         outcome_global_false.decision().deny_reason(),
         Some(EvaluationDenyReason::CapabilityDisabled),
@@ -1550,10 +1635,14 @@ fn conformance_s11_per_type_capability_overrides_global() {
         .unwrap_or_else(|e| panic!("namespace selector: {e}"));
     let request_mint3 = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(
-            AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|e| panic!("origin: {e}")),
-        )),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(
+                AuthorityId::new("https://issuer.example.com")
+                    .unwrap_or_else(|e| panic!("origin: {e}")),
+                "sword-v1",
+            )
+            .unwrap_or_else(|e| panic!("template ref: {e}")),
+        ),
         AuthorityId::new("https://target.example.com").unwrap_or_else(|e| panic!("target: {e}")),
         AuthorityId::new("https://audience.example.com")
             .unwrap_or_else(|e| panic!("audience: {e}")),
@@ -1563,7 +1652,7 @@ fn conformance_s11_per_type_capability_overrides_global() {
     .unwrap_or_else(|e| panic!("request: {e}"))
     .with_mint_context_for_testing(MintContext::new(0, 0))
     .verify_selectors();
-    let outcome_override_true = evaluate_json(&json_override_true, &request_mint3);
+    let outcome_override_true = mint_outcome(&json_override_true, request_mint3, 0);
     assert!(
         outcome_override_true.decision().is_allowed(),
         "per-type mint=true should override global mint=false"
@@ -1617,10 +1706,14 @@ fn conformance_s12_minting_constraints_are_per_type() {
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(
-            AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|e| panic!("origin: {e}")),
-        )),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(
+                AuthorityId::new("https://issuer.example.com")
+                    .unwrap_or_else(|e| panic!("origin: {e}")),
+                "sword-v1",
+            )
+            .unwrap_or_else(|e| panic!("template ref: {e}")),
+        ),
         AuthorityId::new("https://target.example.com").unwrap_or_else(|e| panic!("target: {e}")),
         AuthorityId::new("https://audience.example.com")
             .unwrap_or_else(|e| panic!("audience: {e}")),
@@ -1634,30 +1727,66 @@ fn conformance_s12_minting_constraints_are_per_type() {
         .insert_audience_principal_selector("actor", "player-42")
         .unwrap_or_else(|e| panic!("principal selector: {e}"));
 
-    let outcome = evaluate_json(&json_a, &request);
+    // A second grant exercising max_total on its own (no per-user cap), so the
+    // total limit is reachable through sequential mints on the reference
+    // executor without the per-user counter tripping first.
+    let json_total = make_grant_json(&[
+        ("capabilities", json!({ "recognize": false, "mint": true })),
+        (
+            "resource_scope",
+            json!({
+                "types": {
+                    "item": {
+                        "all": false,
+                        "allow": [{"kind": "namespace", "all": false, "values": ["weapons"], "expressions": null}],
+                        "deny": null,
+                        "capabilities": { "recognize": false, "mint": true },
+                        "constraints": {
+                            "minting": { "max_total": 5, "max_per_user": null },
+                            "audience_scope": [
+                                {
+                                    "authority_id": "https://audience.example.com",
+                                    "scope": { "all": true, "allow": null, "deny": null },
+                                    "principal_scope": {
+                                        "all": false,
+                                        "allow": [{"kind": "actor", "all": false, "values": ["player-42"], "expressions": null}],
+                                        "deny": null
+                                    }
+                                }
+                            ]
+                        },
+                        "operations": { "allow": ["create"], "deny": null}
+                    }
+                }
+            }),
+        ),
+    ]);
+
+    let outcome = mint_outcome(&json_a, request.clone(), 0);
     assert!(
         outcome.decision().is_allowed(),
         "mint within constraints should be allowed"
     );
 
-    // Exceed max_total
+    // Exceed max_total (the executor's authoritative counters are pre-seeded
+    // to 5/5 by the placeholder mints below).
     let request_exceed_total = request
         .clone()
         .with_mint_context_for_testing(MintContext::new(5, 1))
         .verify_selectors();
-    let outcome_exceed = evaluate_json(&json_a, &request_exceed_total);
+    let outcome_exceed = mint_outcome(&json_total, request_exceed_total, 5);
     assert_eq!(
         outcome_exceed.decision().deny_reason(),
         Some(EvaluationDenyReason::MintTotalLimitReached),
         "exceeding max_total should be denied"
     );
 
-    // Exceed max_per_user
+    // Exceed max_per_user (per-user counters pre-seeded to 2/2).
     let request_exceed_user = request
         .clone()
         .with_mint_context_for_testing(MintContext::new(4, 2))
         .verify_selectors();
-    let outcome_exceed_user = evaluate_json(&json_a, &request_exceed_user);
+    let outcome_exceed_user = mint_outcome(&json_a, request_exceed_user, 2);
     assert_eq!(
         outcome_exceed_user.decision().deny_reason(),
         Some(EvaluationDenyReason::MintPerUserLimitReached),
@@ -1700,7 +1829,7 @@ fn conformance_s12_audience_scope_in_constraints_replaces_default() {
                 {
                     "authority_id": "https://default-audience.example.com",
                     "scope": { "all": true, "allow": null, "deny": null },
-                    "principal_scope": null
+                    "principal_scope": { "all": true, "allow": null, "deny": null }
                 }
             ]),
         ),
@@ -1719,7 +1848,7 @@ fn conformance_s12_audience_scope_in_constraints_replaces_default() {
                                 {
                                     "authority_id": "https://constraint-audience.example.com",
                                     "scope": { "all": true, "allow": null, "deny": null },
-                                    "principal_scope": null
+                                    "principal_scope": { "all": true, "allow": null, "deny": null }
                                 }
                             ]
                         },

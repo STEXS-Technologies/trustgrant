@@ -119,7 +119,8 @@ impl RevocationStatusProof {
             .checked_add_signed(Duration::seconds(ttl_seconds))
             .ok_or(TrustGrantError::InvalidRevocationPolicy)?;
 
-        RevocationRecord::new(
+        RevocationRecord::for_grant(
+            self.trustgrant_id,
             self.status,
             source_kind,
             finality,
@@ -157,7 +158,7 @@ impl TryFrom<RawRevocationStatusProof> for RevocationStatusProof {
 /// #     RevocationStatus,
 /// # };
 /// let json = r#"{
-///   "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
+///   "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
 ///   "status": "active",
 ///   "checked_at": "2026-04-07T12:00:00Z"
 /// }"#;
@@ -168,7 +169,7 @@ impl TryFrom<RawRevocationStatusProof> for RevocationStatusProof {
 /// assert_eq!(proof.status(), RevocationStatus::Active);
 /// assert_eq!(
 ///     proof.trustgrant_id().to_string(),
-///     "tg_123e4567-e89b-12d3-a456-426614174000",
+///     "tg_123e4567-e89b-42d3-a456-426614174000",
 /// );
 ///
 /// // Normalise into a record with policy
@@ -231,7 +232,7 @@ mod tests {
     fn revocation_status_proof_status_accessor() {
         let proof = match parse_revocation_status_proof(
             r#"{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "status":"revoked",
               "checked_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -247,7 +248,7 @@ mod tests {
     fn revocation_status_proof_checked_at_accessor() {
         let proof = match parse_revocation_status_proof(
             r#"{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "status":"active",
               "checked_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -263,7 +264,7 @@ mod tests {
     fn revocation_proof_normalizes_non_revoked_ttl() {
         let proof = match parse_revocation_status_proof(
             r#"{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "status":"active",
               "checked_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -283,13 +284,44 @@ mod tests {
 
         assert_eq!(record.status(), RevocationStatus::Active);
         assert_eq!(record.fresh_until(), fixed_timestamp(2026, 4, 7, 12, 2, 0));
+        assert_eq!(
+            record.trustgrant_id().to_string(),
+            "tg_123e4567-e89b-42d3-a456-426614174000"
+        );
+    }
+
+    #[test]
+    fn revocation_proof_into_record_binds_the_proof_grant_id() {
+        let proof = match parse_revocation_status_proof(
+            r#"{
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614179999",
+              "status":"active",
+              "checked_at":"2026-04-07T12:00:00Z"
+            }"#,
+        ) {
+            Ok(value) => value,
+            Err(error) => panic!("proof should parse: {error}"),
+        };
+        let record = proof
+            .into_record(
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                RevocationFreshnessPolicy::new(120, 900)
+                    .unwrap_or_else(|error| panic!("policy should be valid: {error}")),
+            )
+            .unwrap_or_else(|error| panic!("record should normalize: {error}"));
+
+        assert_eq!(
+            record.trustgrant_id().to_string(),
+            "tg_123e4567-e89b-42d3-a456-426614179999"
+        );
     }
 
     #[test]
     fn revocation_proof_rejects_oversized_json() {
         let oversized_padding = " ".repeat(MAX_REVOCATION_PROOF_JSON_BYTES);
         let json = format!(
-            r#"{{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}}{oversized_padding}"#
+            r#"{{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}}{oversized_padding}"#
         );
 
         let result = parse_revocation_status_proof(&json);
@@ -307,7 +339,7 @@ mod tests {
     fn revocation_proof_rejects_unknown_fields() {
         let result = parse_revocation_status_proof(
             r#"{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "status":"active",
               "checked_at":"2026-04-07T12:00:00Z",
               "unexpected":"value"

@@ -24,6 +24,12 @@ impl SignatureVerifier for FuzzSignatureVerifier {
     }
 }
 
+/// A valid 32-byte ed25519 public key in base64. `AuthorityKeyRecord::new`
+/// requires the decoded length to match the algorithm, so placeholder strings
+/// like `"base64-fuzz-public-key"` fail deterministically and kill the target
+/// before it reaches any code under test.
+const VALID_ED25519_PUBLIC_KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+
 fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, TrustGrantError> {
     let now = Utc::now();
 
@@ -32,7 +38,7 @@ fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, T
     let key_record = AuthorityKeyRecord::new(
         doc.key_id.as_str(),
         "ed25519",
-        "base64-fuzz-public-key",
+        VALID_ED25519_PUBLIC_KEY,
         doc.issued_at,
         // Ensure not_after is strictly greater than not_before.
         doc.issued_at

@@ -69,7 +69,7 @@
       "post_revocation_effect": "block_all"
     },
     "issued_at": "2026-06-01T12:00:00Z",
-    "signature": "valid-signature",
+    "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
     "issuer_principal": { "kind": "service", "id": "issuer-worker" }
   },
   "evaluations": [

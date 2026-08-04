@@ -417,7 +417,7 @@ mod tests {
     fn bundle_revocation_proof_to_record_rejects_grant_mismatch() {
         let proof = BundleRevocationProof::new(
             parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
             )
             .unwrap_or_else(|error| panic!("proof should parse: {error}")),
             RevocationSourceKind::Api,
@@ -427,7 +427,7 @@ mod tests {
         );
 
         let different_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614179999"
+            "tg_123e4567-e89b-42d3-a456-426614179999"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
 
@@ -477,15 +477,15 @@ mod tests {
     fn bundle_insert_same_transition_chain_twice_is_idempotent() {
         let mut bundle = TrustGrantProofBundle::new();
         let trustgrant_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let chain = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",
@@ -517,7 +517,7 @@ mod tests {
         let first = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-a","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -526,7 +526,7 @@ mod tests {
         let second = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-b","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -556,7 +556,7 @@ mod tests {
             let document = parse_authority_discovery_document(&format!(
                 r#"{{
                   "authority_id":"https://issuer-{index}.example.com",
-                  "keys":[{{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}}],
+                  "keys":[{{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}}],
                   "signature_profile":{{"format":"jcs+ed25519","canonicalization":"RFC8785"}},
                   "issued_at":"2026-04-07T12:00:00Z"
                 }}"#
@@ -570,7 +570,7 @@ mod tests {
         let overflow = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://overflow.example.com",
-              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
+              "keys":[{"key_id":"root-key-1","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}],
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
@@ -597,7 +597,7 @@ mod tests {
                 r#"{{
                   "authority_id":"https://issuer.example.com",
                   "principal":{{"kind":"service","id":"worker-{index}"}},
-                  "keys":[{{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}}]
+                  "keys":[{{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}}]
                 }}"#
             ))
             .unwrap_or_else(|error| panic!("delegated principal should parse: {error}"));
@@ -610,7 +610,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"overflow"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-key","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("overflow delegated principal should parse: {error}"));
@@ -632,7 +632,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"issuer-worker"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-a","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("first delegated document should parse: {error}"));
@@ -640,7 +640,7 @@ mod tests {
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"service","id":"issuer-worker"},
-              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"base64-b","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
+              "keys":[{"key_id":"delegated-key","algorithm":"ed25519","public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z","revoked":false}]
             }"#,
         )
         .unwrap_or_else(|error| panic!("second delegated document should parse: {error}"));
@@ -667,7 +667,7 @@ mod tests {
         for index in 0..MAX_BUNDLE_REVOCATION_PROOFS {
             let proof = BundleRevocationProof::new(
                 parse_revocation_status_proof(&format!(
-                    r#"{{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-42661417{:04}","status":"active","checked_at":"2026-04-07T12:00:00Z"}}"#,
+                    r#"{{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-42661417{:04}","status":"active","checked_at":"2026-04-07T12:00:00Z"}}"#,
                     index
                 ))
                 .unwrap_or_else(|error| panic!("proof should parse: {error}")),
@@ -683,7 +683,7 @@ mod tests {
 
         let overflow = BundleRevocationProof::new(
             parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614179999","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614179999","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
             )
             .unwrap_or_else(|error| panic!("overflow proof should parse: {error}")),
             RevocationSourceKind::Api,
@@ -707,7 +707,7 @@ mod tests {
     fn proof_bundle_rejects_conflicting_revocation_proof() {
         let first = BundleRevocationProof::new(
             parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
             )
             .unwrap_or_else(|error| panic!("first revocation proof should parse: {error}")),
             RevocationSourceKind::Api,
@@ -717,7 +717,7 @@ mod tests {
         );
         let second = BundleRevocationProof::new(
             parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"revoked","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"revoked","checked_at":"2026-04-07T12:00:00Z"}"#,
             )
             .unwrap_or_else(|error| panic!("second revocation proof should parse: {error}")),
             RevocationSourceKind::Api,
@@ -747,7 +747,7 @@ mod tests {
         let empty_chain = Vec::<RawOwnershipTransitionDocument>::new();
 
         for index in 0..MAX_BUNDLE_OWNERSHIP_TRANSITION_CHAINS {
-            let trustgrant_id = format!("tg_123e4567-e89b-12d3-a456-42661417{index:04}")
+            let trustgrant_id = format!("tg_123e4567-e89b-42d3-a456-42661417{index:04}")
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
             bundle
@@ -755,7 +755,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("insert should succeed: {error}"));
         }
 
-        let overflow_id = "tg_123e4567-e89b-12d3-a456-426614179999"
+        let overflow_id = "tg_123e4567-e89b-42d3-a456-426614179999"
             .parse()
             .unwrap_or_else(|error| panic!("overflow trustgrant id should parse: {error}"));
         let result = bundle.insert_ownership_transition_chain(overflow_id, empty_chain);
@@ -772,15 +772,15 @@ mod tests {
     #[test]
     fn proof_bundle_rejects_conflicting_transition_chain() {
         let trustgrant_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614174100"
+            "tg_123e4567-e89b-42d3-a456-426614174100"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let first = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",
@@ -798,9 +798,9 @@ mod tests {
         let second = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",
@@ -834,16 +834,16 @@ mod tests {
     #[test]
     fn proof_bundle_rejects_transition_chain_that_exceeds_chain_limit() {
         let mut bundle = TrustGrantProofBundle::new();
-        let trustgrant_id = "tg_123e4567-e89b-12d3-a456-426614174100"
+        let trustgrant_id = "tg_123e4567-e89b-42d3-a456-426614174100"
             .parse()
             .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let chain = (0..=MAX_OWNERSHIP_CHAIN_LENGTH)
             .map(|index| {
                 RawOwnershipTransitionDocument::parse_json_str(&format!(
                     r#"{{
-                      "transition_id":"tgt_123e4567-e89b-12d3-a456-42661417{index:04}",
+                      "transition_id":"tgt_123e4567-e89b-42d3-a456-42661417{index:04}",
                       "version":0,
-                      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-42661417{index:04}",
+                      "transition_series_id":"tgts_123e4567-e89b-42d3-a456-42661417{index:04}",
                       "revision":1,
                       "supersedes_transition_id":null,
                       "origin_authority":"https://origin.example.com",
@@ -914,15 +914,15 @@ mod tests {
     #[test]
     fn with_ownership_transition_chain_adds_to_bundle() {
         let trustgrant_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let chain = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",
@@ -957,7 +957,58 @@ mod tests {
                 .first()
                 .unwrap_or_else(|| panic!("expected at least one transition"))
                 .transition_id,
-            "tgt_123e4567-e89b-12d3-a456-426614174200"
+            "tgt_123e4567-e89b-42d3-a456-426614174200"
+        );
+    }
+
+    #[test]
+    fn resolve_ownership_transition_chain_rejects_oversized_chain() {
+        let trustgrant_id: trustgrant_domain::TrustGrantId =
+            "tg_123e4567-e89b-42d3-a456-426614174000"
+                .parse()
+                .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
+        let transition = RawOwnershipTransitionDocument::parse_json_str(
+            r#"{
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
+              "version":0,
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
+              "revision":1,
+              "supersedes_transition_id":null,
+              "origin_authority":"https://origin.example.com",
+              "from_authority":"https://origin.example.com",
+              "to_authority":"https://successor.example.com",
+              "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}},
+              "global_constraints":null,
+              "effective_at":"2026-04-07T12:00:00Z",
+              "predecessor_signature":{"key_id":"origin-key-1","signature":"origin-signature"},
+              "successor_acceptance":{"accepted_at":"2026-04-07T11:30:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+            }"#,
+        )
+        .unwrap_or_else(|error| panic!("transition should parse: {error}"));
+
+        // Bypass the insert-time enforcement to exercise the defensive
+        // resolve-time limit check directly.
+        let bundle = TrustGrantProofBundle {
+            ownership_transition_chains: std::collections::BTreeMap::from([(
+                trustgrant_id,
+                vec![transition; MAX_OWNERSHIP_CHAIN_LENGTH + 1],
+            )]),
+            ..TrustGrantProofBundle::new()
+        };
+
+        let document = parse_test_document();
+        let ctx = test_context();
+        let result = bundle
+            .as_sources()
+            .ownership_source()
+            .resolve_ownership_transition_chain(&document, ctx);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "ownership_transition.chain",
+                max_items: MAX_OWNERSHIP_CHAIN_LENGTH,
+            })
         );
     }
 
@@ -979,7 +1030,7 @@ mod tests {
         {
           "key_id":"root-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-root-public-key",
+          "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z"
         }
@@ -1001,7 +1052,7 @@ mod tests {
         {
           "key_id":"root-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-root-public-key",
+          "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z"
         }
@@ -1020,7 +1071,7 @@ mod tests {
         {
           "key_id":"project-key-1",
           "algorithm":"ed25519",
-          "public_key":"base64-delegated-public-key",
+          "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
           "not_before":"2026-01-01T00:00:00Z",
           "not_after":"2027-01-01T00:00:00Z",
           "revoked":false
@@ -1029,9 +1080,9 @@ mod tests {
     }"#;
 
     const TEST_TRUSTGRANT_JSON: &str = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "version":0,
-      "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+      "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
       "revision":1,
       "supersedes":null,
       "supersession_policy":"coexist",
@@ -1051,7 +1102,7 @@ mod tests {
     }"#;
 
     const TEST_REVOCATION_JSON: &str = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;
@@ -1106,7 +1157,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),
@@ -1314,7 +1365,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),
@@ -1350,7 +1401,7 @@ mod tests {
             trustgrant_discovery::AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
                     .single()
                     .unwrap_or_else(|| panic!("valid timestamp")),
@@ -1389,15 +1440,15 @@ mod tests {
     fn ownership_transition_source_resolves_chain() {
         let mut bundle = TrustGrantProofBundle::new();
         let trustgrant_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let chain = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",
@@ -1429,7 +1480,7 @@ mod tests {
                 .first()
                 .unwrap_or_else(|| panic!("expected at least one transition"))
                 .transition_id,
-            "tgt_123e4567-e89b-12d3-a456-426614174200"
+            "tgt_123e4567-e89b-42d3-a456-426614174200"
         );
     }
 
@@ -1437,15 +1488,15 @@ mod tests {
     fn ownership_transition_source_returns_chain_for_different_grant_when_no_match() {
         let mut bundle = TrustGrantProofBundle::new();
         let other_grant_id: trustgrant_domain::TrustGrantId =
-            "tg_123e4567-e89b-12d3-a456-426614179999"
+            "tg_123e4567-e89b-42d3-a456-426614179999"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let chain = vec![
             RawOwnershipTransitionDocument::parse_json_str(
                 r#"{
-                  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+                  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
                   "version":0,
-                  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+                  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
                   "revision":1,
                   "supersedes_transition_id":null,
                   "origin_authority":"https://origin.example.com",

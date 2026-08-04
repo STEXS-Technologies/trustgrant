@@ -463,7 +463,12 @@ fn write_bytes(writer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TrustGrantError
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use serde_json::{Value, json};
 
@@ -476,9 +481,9 @@ mod tests {
         successor_signature: &str,
     ) -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174000",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174000",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174001",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174001",
             "revision": 1,
             "supersedes_transition_id": null,
             "origin_authority": "https://origin.example.com",
@@ -512,19 +517,17 @@ mod tests {
         })
         .to_string();
 
-        match RawOwnershipTransitionDocument::parse_json_str(&json) {
-            Ok(value) => value,
-            Err(error) => panic!("transition document should parse: {error}"),
-        }
+        RawOwnershipTransitionDocument::parse_json_str(&json)
+            .expect("transition document should parse")
     }
 
     fn complex_document() -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174010",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174010",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174011",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174011",
             "revision": 2,
-            "supersedes_transition_id": "tgt_123e4567-e89b-12d3-a456-426614174009",
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174009",
             "origin_authority": "https://origin.example.com",
             "from_authority": "https://origin.example.com",
             "to_authority": "https://successor.example.com",
@@ -571,46 +574,32 @@ mod tests {
         })
         .to_string();
 
-        match RawOwnershipTransitionDocument::parse_json_str(&json) {
-            Ok(value) => value,
-            Err(error) => panic!("complex transition document should parse: {error}"),
-        }
+        RawOwnershipTransitionDocument::parse_json_str(&json)
+            .expect("complex transition document should parse")
     }
 
     fn proposal_oracle_bytes(raw_document: &RawOwnershipTransitionDocument) -> Vec<u8> {
-        let mut proposal = match serde_json::to_value(raw_document) {
-            Ok(value) => value,
-            Err(error) => panic!("proposal oracle serialization should succeed: {error}"),
-        };
+        let mut proposal = serde_json::to_value(raw_document)
+            .expect("proposal oracle serialization should succeed");
         let proposal_object = proposal
             .as_object_mut()
-            .unwrap_or_else(|| panic!("serialized transition should be one JSON object"));
+            .expect("serialized transition should be one JSON object");
         proposal_object.remove("predecessor_signature");
         proposal_object.remove("successor_acceptance");
 
-        match serde_jcs::to_vec(&proposal) {
-            Ok(value) => value,
-            Err(error) => panic!("proposal oracle canonicalization should succeed: {error}"),
-        }
+        serde_jcs::to_vec(&proposal).expect("proposal oracle canonicalization should succeed")
     }
 
     fn acceptance_oracle_bytes(raw_document: &RawOwnershipTransitionDocument) -> Vec<u8> {
-        let mut acceptance = match serde_json::to_value(raw_document) {
-            Ok(value) => value,
-            Err(error) => panic!("acceptance oracle serialization should succeed: {error}"),
-        };
+        let mut acceptance = serde_json::to_value(raw_document)
+            .expect("acceptance oracle serialization should succeed");
         let successor_acceptance = acceptance
             .get_mut("successor_acceptance")
             .and_then(Value::as_object_mut)
-            .unwrap_or_else(|| {
-                panic!("serialized transition should contain successor_acceptance object")
-            });
+            .expect("serialized transition should contain successor_acceptance object");
         successor_acceptance.remove("signature");
 
-        match serde_jcs::to_vec(&acceptance) {
-            Ok(value) => value,
-            Err(error) => panic!("acceptance oracle canonicalization should succeed: {error}"),
-        }
+        serde_jcs::to_vec(&acceptance).expect("acceptance oracle canonicalization should succeed")
     }
 
     #[test]
@@ -618,16 +607,11 @@ mod tests {
         let left = parse_document("sig-a", "sig-b");
         let right = parse_document("sig-z", "sig-y");
 
-        let left_bytes =
-            match canonicalize_transition_proposal(&left, CanonicalizationProfile::Rfc8785) {
-                Ok(value) => value,
-                Err(error) => panic!("proposal canonicalization should succeed: {error}"),
-            };
+        let left_bytes = canonicalize_transition_proposal(&left, CanonicalizationProfile::Rfc8785)
+            .expect("proposal canonicalization should succeed");
         let right_bytes =
-            match canonicalize_transition_proposal(&right, CanonicalizationProfile::Rfc8785) {
-                Ok(value) => value,
-                Err(error) => panic!("proposal canonicalization should succeed: {error}"),
-            };
+            canonicalize_transition_proposal(&right, CanonicalizationProfile::Rfc8785)
+                .expect("proposal canonicalization should succeed");
 
         assert_eq!(left_bytes, right_bytes);
     }
@@ -638,15 +622,11 @@ mod tests {
         let right = parse_document("sig-a", "sig-c");
 
         let left_bytes =
-            match canonicalize_transition_acceptance(&left, CanonicalizationProfile::Rfc8785) {
-                Ok(value) => value,
-                Err(error) => panic!("acceptance canonicalization should succeed: {error}"),
-            };
+            canonicalize_transition_acceptance(&left, CanonicalizationProfile::Rfc8785)
+                .expect("acceptance canonicalization should succeed");
         let right_bytes =
-            match canonicalize_transition_acceptance(&right, CanonicalizationProfile::Rfc8785) {
-                Ok(value) => value,
-                Err(error) => panic!("acceptance canonicalization should succeed: {error}"),
-            };
+            canonicalize_transition_acceptance(&right, CanonicalizationProfile::Rfc8785)
+                .expect("acceptance canonicalization should succeed");
 
         assert_eq!(left_bytes, right_bytes);
     }
@@ -656,11 +636,8 @@ mod tests {
         let raw_document = complex_document();
 
         let specialized =
-            match canonicalize_transition_proposal(&raw_document, CanonicalizationProfile::Rfc8785)
-            {
-                Ok(value) => value,
-                Err(error) => panic!("proposal canonicalization should succeed: {error}"),
-            };
+            canonicalize_transition_proposal(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("proposal canonicalization should succeed");
         let oracle = proposal_oracle_bytes(&raw_document);
 
         assert_eq!(specialized.as_slice(), oracle.as_slice());
@@ -670,15 +647,128 @@ mod tests {
     fn acceptance_canonicalization_matches_serde_jcs_oracle_for_complex_document() {
         let raw_document = complex_document();
 
-        let specialized = match canonicalize_transition_acceptance(
-            &raw_document,
-            CanonicalizationProfile::Rfc8785,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("acceptance canonicalization should succeed: {error}"),
-        };
+        let specialized =
+            canonicalize_transition_acceptance(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("acceptance canonicalization should succeed");
         let oracle = acceptance_oracle_bytes(&raw_document);
 
         assert_eq!(specialized.as_slice(), oracle.as_slice());
+    }
+
+    /// Document whose `allow`/`deny` arrays hold MULTIPLE selectors and whose
+    /// global constraints omit the time window. Exercises the selector-array
+    /// separator comma, the null time window, and every per-field writer in
+    /// both the proposal and acceptance layouts.
+    fn multi_selector_document() -> RawOwnershipTransitionDocument {
+        let json = json!({
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174020",
+            "version": 0,
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174021",
+            "revision": 3,
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174010",
+            "origin_authority": "https://origin.example.com",
+            "from_authority": "https://origin.example.com",
+            "to_authority": "https://successor.example.com",
+            "canonical_resource_scope": {
+                "types": {
+                    "item": {
+                        "all": false,
+                        "allow": [
+                            {"kind": "id", "all": false, "values": ["canonical_item_1"], "expressions": null},
+                            {"kind": "path", "all": false, "values": ["/a", "/b"], "expressions": ["prefix:/a"]}
+                        ],
+                        "deny": [
+                            {"kind": "id", "all": false, "values": ["forbidden"], "expressions": null},
+                            {"kind": "path", "all": false, "values": ["/secret"], "expressions": null}
+                        ]
+                    }
+                }
+            },
+            "global_constraints": {"time": null},
+            "effective_at": "2026-04-07T12:00:00Z",
+            "predecessor_signature": {"key_id": "root-key-1", "signature": "origin-signature"},
+            "successor_acceptance": {"accepted_at": "2026-04-07T11:30:00Z", "key_id": "successor-key-1", "signature": "successor-signature"}
+        })
+        .to_string();
+
+        RawOwnershipTransitionDocument::parse_json_str(&json)
+            .expect("multi-selector document should parse")
+    }
+
+    /// Document whose resource type and selector both carry `all: true`,
+    /// exercising the `true` bool writer in the canonical payload.
+    fn all_true_document() -> RawOwnershipTransitionDocument {
+        let json = json!({
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174030",
+            "version": 0,
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174031",
+            "revision": 4,
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174020",
+            "origin_authority": "https://origin.example.com",
+            "from_authority": "https://origin.example.com",
+            "to_authority": "https://successor.example.com",
+            "canonical_resource_scope": {
+                "types": {
+                    "item": {
+                        "all": true,
+                        "allow": [{"kind": "id", "all": true, "values": null, "expressions": null}],
+                        "deny": null
+                    }
+                }
+            },
+            "global_constraints": null,
+            "effective_at": "2026-04-07T12:00:00Z",
+            "predecessor_signature": {"key_id": "root-key-1", "signature": "origin-signature"},
+            "successor_acceptance": {"accepted_at": "2026-04-07T11:30:00Z", "key_id": "successor-key-1", "signature": "successor-signature"}
+        })
+        .to_string();
+
+        RawOwnershipTransitionDocument::parse_json_str(&json)
+            .expect("all-true document should parse")
+    }
+
+    #[test]
+    fn proposal_and_acceptance_canonicalization_match_oracle_for_multi_selector_document() {
+        let raw_document = multi_selector_document();
+
+        let proposal =
+            canonicalize_transition_proposal(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("proposal canonicalization should succeed");
+        let proposal_oracle = proposal_oracle_bytes(&raw_document);
+        assert_eq!(proposal.as_slice(), proposal_oracle.as_slice());
+
+        let acceptance =
+            canonicalize_transition_acceptance(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("acceptance canonicalization should succeed");
+        let acceptance_oracle = acceptance_oracle_bytes(&raw_document);
+        assert_eq!(acceptance.as_slice(), acceptance_oracle.as_slice());
+    }
+
+    #[test]
+    fn canonicalization_writes_true_bool_flags() {
+        let raw_document = all_true_document();
+
+        let proposal =
+            canonicalize_transition_proposal(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("proposal canonicalization should succeed");
+        let proposal_oracle = proposal_oracle_bytes(&raw_document);
+        assert_eq!(proposal.as_slice(), proposal_oracle.as_slice());
+
+        // The `all: true` flags must be written verbatim as JSON booleans.
+        let payload = String::from_utf8_lossy(proposal.as_slice());
+        assert!(
+            payload.contains("\"all\":true"),
+            "expected true bool in payload: {payload}"
+        );
+        assert!(
+            !payload.contains("\"all\":false"),
+            "no false bool expected: {payload}"
+        );
+
+        let acceptance =
+            canonicalize_transition_acceptance(&raw_document, CanonicalizationProfile::Rfc8785)
+                .expect("acceptance canonicalization should succeed");
+        let acceptance_oracle = acceptance_oracle_bytes(&raw_document);
+        assert_eq!(acceptance.as_slice(), acceptance_oracle.as_slice());
     }
 }

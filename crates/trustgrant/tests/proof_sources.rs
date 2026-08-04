@@ -113,7 +113,7 @@ fn source_driven_verification_accepts_verified_transition_chain() {
         .unwrap_or_else(|error| panic!("revocation proof should insert: {error}"));
     proof_bundle
         .insert_ownership_transition_chain(
-            "tg_123e4567-e89b-12d3-a456-426614174100"
+            "tg_123e4567-e89b-42d3-a456-426614174100"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}")),
             vec![
@@ -150,7 +150,7 @@ fn source_driven_verification_accepts_verified_transition_chain() {
             .ownership()
             .transition_chain_tip()
             .map(|transition_id| transition_id.to_string()),
-        Some("tgt_123e4567-e89b-12d3-a456-426614174200".to_owned())
+        Some("tgt_123e4567-e89b-42d3-a456-426614174200".to_owned())
     );
 }
 
@@ -618,9 +618,9 @@ fn custom_discovery_source_returns_error_for_unknown_authority() {
 /// Grant JSON with `issuer_principal: null` and a specific key_id so we can
 /// craft metadata with a *different* key_id and observe `KeyIdMismatch`.
 const G10_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_a0000000-0000-0000-0000-000000000010",
+  "trustgrant_id":"tg_a0000000-0000-4000-8000-000000000010",
   "version":0,
-  "grant_series_id":"tgs_a0000000-0000-0000-0000-000000000010",
+  "grant_series_id":"tgs_a0000000-0000-4000-8000-000000000010",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -633,9 +633,9 @@ const G10_GRANT_JSON: &str = r#"{
   "default_audience_scope":null,
   "resource_scope":{"types":{}},
   "global_constraints":null,
-  "revocation":{"revocable":false,"revocation_endpoint":"","post_revocation_effect":"block_all"},
+  "revocation":{"revocable":false,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
@@ -653,7 +653,7 @@ fn ensure_metadata_matches_document_rejects_key_id_mismatch() {
             AuthorityKeyRecord::new(
                 "different-key-id",
                 "ed25519",
-                "base64-public-key",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )
@@ -716,7 +716,7 @@ const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -738,7 +738,7 @@ const NO_DELEGATION_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -757,7 +757,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
     {
       "key_id":"project-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-delegated-public-key",
+      "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z",
       "revoked":false
@@ -766,9 +766,9 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 }"#;
 
 const DELEGATED_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -783,14 +783,14 @@ const DELEGATED_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 const NON_REVOCABLE_DELEGATED_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174010",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174010",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174011",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174011",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -805,12 +805,12 @@ const NON_REVOCABLE_DELEGATED_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":false,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 const DELEGATED_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -821,7 +821,7 @@ const ORIGIN_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"origin-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-origin-public-key",
+      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -839,7 +839,7 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"successor-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-successor-public-key",
+      "public_key":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -852,9 +852,9 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174101",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174101",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -869,20 +869,20 @@ const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://successor.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
 const SUCCESSOR_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "status":"active",
   "checked_at":"2026-04-07T12:30:00Z"
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -959,7 +959,7 @@ fn bundle_rejects_duplicate_revocation_proof() {
     // Second insert with *different* content (revoked vs active) for same
     // trustgrant_id → conflict
     let conflicting_revocation_json = r#"{
-      "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+      "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
       "status":"revoked",
       "checked_at":"2026-04-07T12:05:00Z"
     }"#;
@@ -1012,7 +1012,7 @@ fn bundle_with_all_four_document_types_verifies_successfully() {
     // exercise the fourth document type without affecting verification.
     bundle
         .insert_ownership_transition_chain(
-            "tg_123e4567-e89b-12d3-a456-426614174100"
+            "tg_123e4567-e89b-42d3-a456-426614174100"
                 .parse()
                 .unwrap_or_else(|e| panic!("trustgrant id should parse: {e}")),
             vec![

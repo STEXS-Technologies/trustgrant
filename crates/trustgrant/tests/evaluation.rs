@@ -4,17 +4,18 @@ use chrono::{TimeZone, Utc};
 
 use trustgrant::{
     AuthorityId, AuthorityKeyRecord, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TrustGrantError, VerificationMetadata,
-    VerificationPipeline, VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
+    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
+    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    VerifiedTrustGrant,
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -29,14 +30,14 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 const AUTHORITY_ID_TARGET_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174010",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174010",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174011",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174011",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -51,14 +52,14 @@ const AUTHORITY_ID_TARGET_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 const MIXED_CASE_PRINCIPAL_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174020",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174020",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174021",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174021",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -73,14 +74,14 @@ const MIXED_CASE_PRINCIPAL_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
 const CUSTOM_OPERATION_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174030",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174030",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174031",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174031",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -95,7 +96,7 @@ const CUSTOM_OPERATION_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -107,7 +108,8 @@ impl SignatureVerifier for FakeSignatureVerifier {
         &self,
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
-        if request.signature() == "base64-signature"
+        if request.signature()
+            == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
             && request.key_id().as_str() == "root-key-1"
             && !request.canonical_bytes().is_empty()
         {
@@ -123,26 +125,36 @@ fn verified_grant(revocation_status: RevocationStatus) -> VerifiedTrustGrant {
 }
 
 fn verified_grant_from_json(json: &str, revocation_status: RevocationStatus) -> VerifiedTrustGrant {
+    let trustgrant_id = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"))
+        .trustgrant_id
+        .to_string();
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
         .verify_json_str(
             json,
             &FakeSignatureVerifier,
-            verification_metadata(revocation_status),
+            verification_metadata(&trustgrant_id, revocation_status),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
 
     artifacts.verified_grant().clone()
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -173,7 +185,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
@@ -236,7 +248,7 @@ fn custom_operation_request(
 
     request.insert_audience_principal_selector("actor", actor)?;
 
-    Ok(request)
+    Ok(request.verify_selectors())
 }
 
 fn fixed_timestamp(

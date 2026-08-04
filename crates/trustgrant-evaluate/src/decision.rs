@@ -62,6 +62,16 @@ pub enum EvaluationDenyReason {
     /// so the engine cannot trust the revocation status. The caller must
     /// refresh the revocation proof before retrying.
     StaleRevocationData,
+    /// The request is shaped like a mutation but was submitted through the
+    /// read-only [`EvaluationEngine::evaluate`] path.
+    ///
+    /// A request is mutation-shaped when it carries an intent ID, carries
+    /// runtime mint counters, or requests the `Mint` capability — minting is
+    /// inherently state-changing. Mutation requests bypass the actor,
+    /// envelope, evaluation-time, and mint-counter enforcement that executors
+    /// apply; they must be routed through [`crate::AtomicInventoryExecutor`] /
+    /// [`crate::EvaluationEngine::authorize_mutation`] instead.
+    MutationRequiresExecutor,
 }
 
 /// The result of evaluating one grant against one request.
@@ -216,12 +226,20 @@ impl std::fmt::Display for EvaluationDenyReason {
             EvaluationDenyReason::UnverifiedSelectors => {
                 write!(f, "unverified selectors")
             }
+            EvaluationDenyReason::MutationRequiresExecutor => {
+                write!(f, "mutation requests require the executor boundary")
+            }
         }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use crate::EvaluationOutcome;
     use crate::decision::{EvaluationDecision, EvaluationDenyReason};
@@ -480,6 +498,10 @@ mod tests {
             (
                 EvaluationDenyReason::UnverifiedSelectors,
                 "unverified selectors",
+            ),
+            (
+                EvaluationDenyReason::MutationRequiresExecutor,
+                "mutation requests require the executor boundary",
             ),
         ];
         for (reason, expected) in &cases {
