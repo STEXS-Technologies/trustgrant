@@ -16,7 +16,7 @@ const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -39,7 +39,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
     {
       "key_id":"project-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-delegated-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z",
       "revoked":false

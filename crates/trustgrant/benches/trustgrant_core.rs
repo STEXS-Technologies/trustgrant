@@ -39,12 +39,12 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"root-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -54,7 +54,7 @@ const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-root-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -82,7 +82,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
     {
       "key_id":"root-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-delegated-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z",
       "revoked":false
@@ -102,7 +102,7 @@ const ORIGIN_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"origin-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-origin-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -120,7 +120,7 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"successor-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-successor-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -150,7 +150,7 @@ const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
   "global_constraints":null,
   "revocation":{"revocable":true,"revocation_endpoint":"https://successor.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":null
 }"#;
 
@@ -187,10 +187,15 @@ impl SignatureVerifier for BenchSignatureVerifier {
         let has_payload = !request.canonical_bytes().is_empty();
         let matches_signature = matches!(
             (request.key_id().as_str(), request.signature()),
-            ("root-key-1", "base64-signature")
-                | ("origin-key-1", "origin-signature")
+            (
+                "root-key-1",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+            ) | ("origin-key-1", "origin-signature")
                 | ("successor-key-1", "successor-signature")
-                | ("successor-key-1", "base64-signature")
+                | (
+                    "successor-key-1",
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+                )
         );
 
         if has_payload && matches_signature {
@@ -538,7 +543,11 @@ fn verification_metadata() -> VerificationMetadata {
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(must(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                must(
+                    "tg_123e4567-e89b-42d3-a456-426614174000".parse(),
+                    "grant id should be valid",
+                ),
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -560,7 +569,7 @@ fn signer_binding() -> ResolvedSignerBinding {
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
-                "base64-public-key",
+                "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
             ),

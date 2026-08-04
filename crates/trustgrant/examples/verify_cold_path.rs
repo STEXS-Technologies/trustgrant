@@ -25,12 +25,12 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"root-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
-  "signature":"base64-signature",
+  "signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
@@ -53,8 +53,9 @@ impl SignatureVerifier for ExampleSignatureVerifier {
         request: &SignatureVerificationRequest<'_>,
     ) -> Result<(), TrustGrantError> {
         let has_payload = !request.canonical_bytes().is_empty();
-        let matches_signature =
-            request.key_id().as_str() == "root-key-1" && request.signature() == "base64-signature";
+        let matches_signature = request.key_id().as_str() == "root-key-1"
+            && request.signature()
+                == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
         if has_payload && matches_signature {
             Ok(())
@@ -115,7 +116,8 @@ fn verification_metadata() -> Result<VerificationMetadata, VerifyColdPathError> 
         VerificationPosture::Online,
         signer_binding()?,
         ownership_record()?,
-        VerifiedRevocationState::Checked(RevocationRecord::new(
+        VerifiedRevocationState::Checked(RevocationRecord::for_grant(
+            "tg_123e4567-e89b-42d3-a456-426614174000".parse()?,
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
@@ -131,7 +133,7 @@ fn signer_binding() -> Result<ResolvedSignerBinding, VerifyColdPathError> {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
             fixed_timestamp(2026, 4, 8, 12, 0, 0)?,
         )?,
