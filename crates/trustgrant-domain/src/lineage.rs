@@ -110,7 +110,12 @@ impl GrantLineage {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use super::{GrantLineage, GrantRevision, SupersessionPolicy};
     use crate::{GrantSeriesId, TrustGrantId};
@@ -124,10 +129,7 @@ mod tests {
     fn lineage_keeps_exact_document_and_series() {
         let trustgrant_id = TrustGrantId::generate();
         let grant_series_id = GrantSeriesId::generate();
-        let revision = match GrantRevision::new(1) {
-            Ok(value) => value,
-            Err(error) => panic!("revision one should be valid: {error}"),
-        };
+        let revision = GrantRevision::new(1).expect("revision one should be valid");
         let lineage = GrantLineage::new(
             trustgrant_id,
             grant_series_id,

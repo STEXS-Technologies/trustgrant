@@ -42,18 +42,65 @@ impl EvaluationEngine {
     /// The caller is responsible for providing a [`VerifiedTrustGrant`] obtained
     /// through the verification pipeline and a properly populated
     /// [`EvaluationRequest`].
+    ///
+    /// # Mutation-shaped requests are rejected
+    ///
+    /// This is the read-only evaluation path. A request that carries an intent
+    /// ID (a mutation request) is rejected with
+    /// [`EvaluationDenyReason::MutationRequiresExecutor`]: evaluating it here
+    /// would bypass the actor, envelope, evaluation-time, and mint-counter
+    /// enforcement that executors apply. Route mutation requests through
+    /// [`crate::AtomicInventoryExecutor::authorize_and_execute`] or
+    /// [`EvaluationEngine::authorize_mutation`] instead.
     #[must_use]
     pub fn evaluate(
         self,
         grant: &VerifiedTrustGrant,
         request: &EvaluationRequest,
     ) -> EvaluationOutcome {
+        let trustgrant_id = grant.lineage().trustgrant_id();
+        if request.intent_id().is_some() {
+            tracing::debug!(
+                trustgrant_id = %trustgrant_id,
+                operation = ?request.operation(),
+                reason = ?EvaluationDenyReason::MutationRequiresExecutor,
+            );
+            return EvaluationOutcome::new(
+                EvaluationDecision::deny(
+                    trustgrant_id,
+                    EvaluationDenyReason::MutationRequiresExecutor,
+                ),
+                request.clone(),
+            );
+        }
+        self.evaluate_internal(grant, request, trustgrant_id)
+    }
+
+    /// Crate-internal evaluation entry for mutation requests that an executor
+    /// boundary has already hardened (actor, envelope, evaluation-time
+    /// re-stamp, and authoritative mint counters). Bypasses the public
+    /// [`evaluate`](Self::evaluate) intent guard, which must not evaluate
+    /// mutation-shaped requests outside the executor path.
+    pub(crate) fn evaluate_authorized(
+        self,
+        grant: &VerifiedTrustGrant,
+        request: &EvaluationRequest,
+    ) -> EvaluationOutcome {
+        let trustgrant_id = grant.lineage().trustgrant_id();
+        self.evaluate_internal(grant, request, trustgrant_id)
+    }
+
+    fn evaluate_internal(
+        self,
+        grant: &VerifiedTrustGrant,
+        request: &EvaluationRequest,
+        trustgrant_id: TrustGrantId,
+    ) -> EvaluationOutcome {
         let _span = tracing::info_span!("evaluate",
             trustgrant_id = %grant.lineage().trustgrant_id(),
             operation = ?request.operation(),
         )
         .entered();
-        let trustgrant_id = grant.lineage().trustgrant_id();
 
         let decision = self.evaluate_inner(grant, request, trustgrant_id);
 
@@ -551,13 +598,18 @@ fn selector_matches_context(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::EvaluationEngine;
     use crate::{
-        EvaluationDenyReason, EvaluationRequest, MintContext, RequestedCapability,
+        EvaluationDenyReason, EvaluationRequest, IntentId, MintContext, RequestedCapability,
         RequestedOperation, ResourceBinding, ResourceContext, ResourceRef, TemplateRef,
     };
     use trustgrant_discovery::{
@@ -605,15 +657,9 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let raw = RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -629,7 +675,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -670,15 +716,9 @@ mod tests {
             }}"#,
         );
 
-        let raw = match RawTrustGrantDocument::parse_json_str(&json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let raw = RawTrustGrantDocument::parse_json_str(&json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -694,7 +734,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -723,15 +763,10 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw mint document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated mint document should succeed: {error}"),
-        };
-
+        let raw =
+            RawTrustGrantDocument::parse_json_str(json).expect("raw mint document should parse");
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated mint document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -747,7 +782,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -844,11 +879,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated implicit-mint document should succeed: {error}"),
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated implicit-mint document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -864,7 +896,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -963,13 +995,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => {
-                panic!("validated mint-without-principal document should succeed: {error}")
-            }
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated mint-without-principal document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -985,7 +1012,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -1068,11 +1095,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated expression document should succeed: {error}"),
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated expression document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -1088,15 +1112,14 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
     }
 
     fn origin() -> AuthorityId {
-        AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin authority should be valid: {error}"))
+        AuthorityId::new("https://issuer.example.com").expect("origin authority should be valid")
     }
 
     fn ownership_record() -> OwnershipVerificationRecord {
@@ -1112,7 +1135,7 @@ mod tests {
     fn signer_binding() -> ResolvedSignerBinding {
         ResolvedSignerBinding::new(
             AuthorityId::new("https://issuer.example.com")
-                .unwrap_or_else(|error| panic!("issuer authority should be valid: {error}")),
+                .expect("issuer authority should be valid"),
             AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
@@ -1120,148 +1143,103 @@ mod tests {
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
             )
-            .unwrap_or_else(|error| panic!("key record should be valid: {error}")),
+            .expect("key record should be valid"),
             SignatureProfile::new("jcs+ed25519", "RFC8785")
-                .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
+                .expect("signature profile should be valid"),
             Some(
                 DelegatedPrincipalRef::new("service", "issuer-worker")
-                    .unwrap_or_else(|error| panic!("delegated principal should be valid: {error}")),
+                    .expect("delegated principal should be valid"),
             ),
         )
     }
 
     fn recognize_request() -> EvaluationRequest {
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let mut request = match EvaluationRequest::new(
+        let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
-        if let Err(error) = request.insert_audience_principal_selector("actor", "player-123") {
-            panic!("audience principal selector should be valid: {error}");
-        }
+        )
+        .expect("evaluation request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("audience principal selector should be valid");
 
         request
     }
 
     fn recognize_request_at(timestamp: DateTime<Utc>) -> EvaluationRequest {
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let mut request = match EvaluationRequest::new(
+        let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             timestamp,
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
-        if let Err(error) = request.insert_audience_principal_selector("actor", "player-123") {
-            panic!("audience principal selector should be valid: {error}");
-        }
+        )
+        .expect("evaluation request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("audience principal selector should be valid");
 
         request
     }
 
     fn mint_request() -> EvaluationRequest {
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("mint resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("mint resource selector should be valid: {error}");
-        }
+        let mut resource =
+            ResourceContext::new("item").expect("mint resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("mint resource selector should be valid");
 
         let origin = origin();
-        let mut request = match EvaluationRequest::new(
+        let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Mint),
             ResourceBinding::Mint(TemplateRef::new(origin)),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("mint evaluation request should be valid: {error}"),
-        };
-
-        if let Err(error) = request.insert_audience_principal_selector("actor", "player-123") {
-            panic!("mint audience principal selector should be valid: {error}");
-        }
+        )
+        .expect("mint evaluation request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("mint audience principal selector should be valid");
 
         request.verify_selectors()
     }
 
     fn expression_request(namespace: &str) -> EvaluationRequest {
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("expression resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", namespace) {
-            panic!("expression resource selector should be valid: {error}");
-        }
+        let mut resource =
+            ResourceContext::new("item").expect("expression resource context should be valid");
+        resource
+            .insert_selector("namespace", namespace)
+            .expect("expression resource selector should be valid");
 
         let origin = origin();
-        match EvaluationRequest::new(
+        EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("expression evaluation request should be valid: {error}"),
-        }
+        )
+        .expect("expression evaluation request should be valid")
     }
 
     #[test]
@@ -1281,7 +1259,7 @@ mod tests {
             .metadata()
             .revocation()
             .checked_record()
-            .unwrap_or_else(|| panic!("test grant should carry revocation record"));
+            .expect("test grant should carry revocation record");
         grant = VerifiedTrustGrant::new(
             grant.document().clone(),
             VerificationMetadata::new(
@@ -1297,7 +1275,7 @@ mod tests {
                         active_revocation.checked_at(),
                         active_revocation.fresh_until(),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1318,7 +1296,7 @@ mod tests {
             .metadata()
             .revocation()
             .checked_record()
-            .unwrap_or_else(|| panic!("test grant should carry revocation record"));
+            .expect("test grant should carry revocation record");
         // Construct a revocation record with a fresh_until in the past
         // relative to the evaluation time (2026-04-07T13:00:00Z).
         grant = VerifiedTrustGrant::new(
@@ -1336,7 +1314,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 7, 12, 30, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1371,7 +1349,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 7, 12, 30, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1440,7 +1418,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 7, 13, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1472,7 +1450,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 7, 13, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1499,7 +1477,7 @@ mod tests {
             .metadata()
             .revocation()
             .checked_record()
-            .unwrap_or_else(|| panic!("test grant should carry revocation record"));
+            .expect("test grant should carry revocation record");
         grant = VerifiedTrustGrant::new(
             grant.document().clone(),
             VerificationMetadata::new(
@@ -1515,7 +1493,7 @@ mod tests {
                         active_revocation.checked_at(),
                         active_revocation.fresh_until(),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1541,7 +1519,7 @@ mod tests {
             .metadata()
             .revocation()
             .checked_record()
-            .unwrap_or_else(|| panic!("test grant should carry revocation record"));
+            .expect("test grant should carry revocation record");
         grant = VerifiedTrustGrant::new(
             grant.document().clone(),
             VerificationMetadata::new(
@@ -1557,7 +1535,7 @@ mod tests {
                         active_revocation.checked_at(),
                         active_revocation.fresh_until(),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -1573,21 +1551,18 @@ mod tests {
     fn evaluation_denies_when_principal_scope_does_not_match() {
         let engine = EvaluationEngine::new();
         let mut request = recognize_request();
-        request = match EvaluationRequest::new(
+        request = EvaluationRequest::new(
             request.operation().clone(),
             request.resource_binding().clone(),
             request.target_authority().clone(),
             request.audience_authority().clone(),
             request.resource().clone(),
             request.evaluated_at(),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("request rebuild should succeed: {error}"),
-        };
-
-        if let Err(error) = request.insert_audience_principal_selector("actor", "other-player") {
-            panic!("audience principal selector should be valid: {error}");
-        }
+        )
+        .expect("request rebuild should succeed");
+        request
+            .insert_audience_principal_selector("actor", "other-player")
+            .expect("audience principal selector should be valid");
 
         let outcome = engine.evaluate(&verified_grant(), &request);
 
@@ -1625,8 +1600,7 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = RawTrustGrantDocument::parse_json_str(json)
-            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+        let raw = RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
 
         assert_eq!(
             ValidatedTrustGrantDocument::try_from(raw),
@@ -1634,6 +1608,40 @@ mod tests {
                 authority_id: "https://audience.example.com".to_owned(),
             }),
             "an audience entry without a principal scope must be rejected at validation"
+        );
+    }
+
+    #[test]
+    fn evaluate_rejects_intent_carrying_request() {
+        // F5: the public `evaluate` path is read-only. A mutation-shaped
+        // request (carries an intent ID, selectors verified) must be denied —
+        // even a fully verified one — because evaluating it here would bypass
+        // the actor/envelope/evaluation-time/mint-counter enforcement that the
+        // executor boundary applies.
+        let mut request = recognize_request();
+        request = EvaluationRequest::new(
+            request.operation().clone(),
+            request.resource_binding().clone(),
+            request.target_authority().clone(),
+            request.audience_authority().clone(),
+            request.resource().clone(),
+            request.evaluated_at(),
+        )
+        .expect("request rebuild should succeed");
+        request = request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors();
+
+        let outcome = EvaluationEngine::new().evaluate(&verified_grant(), &request);
+
+        assert!(
+            !outcome.decision().is_allowed(),
+            "evaluate must not ALLOW a mutation-shaped request: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "evaluate must route mutation-shaped requests to the executor boundary"
         );
     }
 
@@ -1664,32 +1672,21 @@ mod tests {
         // have not (is_empty → true).  A hypothetical "selector with
         // values: []" cannot be constructed via the public API surface.
 
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Mint),
             ResourceBinding::Mint(TemplateRef::new(origin)),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("mint evaluation request should be valid: {error}"),
-        }
+        )
+        .expect("mint evaluation request should be valid: {error}")
         .with_runtime_mint_context(MintContext::new(5, 0))
         .verify_selectors();
 
@@ -1769,32 +1766,20 @@ mod tests {
         let engine = EvaluationEngine::new();
         let grant = verified_grant();
         // not_after is 2026-04-08T12:00:00Z; evaluated_at after that => Expired
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 8, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
+        )
+        .expect("evaluation request should be valid");
         let outcome = engine.evaluate(&grant, &request);
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1807,32 +1792,20 @@ mod tests {
         let engine = EvaluationEngine::new();
         let grant = verified_grant();
         // not_before is 2026-04-07T12:00:00Z; evaluated_at before that => NotYetValid
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 11, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
+        )
+        .expect("evaluation request should be valid");
         let outcome = engine.evaluate(&grant, &request);
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1845,31 +1818,21 @@ mod tests {
         let engine = EvaluationEngine::new();
         let grant = verified_grant();
         // Grant only has resource type "item"; request "weapon" => ResourceTypeNotGranted
-        let mut resource = match ResourceContext::new("weapon") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource =
+            ResourceContext::new("weapon").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "weapon".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
+        )
+        .expect("evaluation request should be valid");
         let outcome = engine.evaluate(&grant, &request);
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1963,11 +1926,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let deny_grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -1983,7 +1943,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2077,11 +2037,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let deny_grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2097,7 +2054,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2189,11 +2146,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2209,7 +2163,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2320,11 +2274,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated audience-denied document should succeed: {error}"),
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated audience-denied document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2340,7 +2291,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2441,13 +2392,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => {
-                panic!("validated audience-not-allowed document should succeed: {error}")
-            }
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated audience-not-allowed document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2463,7 +2409,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2556,11 +2502,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2576,7 +2519,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -2594,37 +2537,24 @@ mod tests {
         let engine = EvaluationEngine::new();
         let grant = mint_grant_without_operations();
 
-        let custom_op = match CustomOperationName::new("my_action") {
-            Ok(name) => name,
-            Err(error) => panic!("custom operation name should be valid: {error}"),
-        };
-
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let custom_op =
+            CustomOperationName::new("my_action").expect("custom operation name should be valid");
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Custom(custom_op),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request.verify_selectors(),
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
+        )
+        .expect("evaluation request should be valid: {error}")
+        .verify_selectors();
 
         let outcome = engine.evaluate(&grant, &request);
 
@@ -2719,11 +2649,8 @@ mod tests {
             }),
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2739,42 +2666,29 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
 
-        let custom_op = match CustomOperationName::new("transfer") {
-            Ok(name) => name,
-            Err(error) => panic!("custom operation name should be valid: {error}"),
-        };
-
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let custom_op =
+            CustomOperationName::new("transfer").expect("custom operation name should be valid");
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Custom(custom_op),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request.verify_selectors(),
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
+        )
+        .expect("evaluation request should be valid: {error}")
+        .verify_selectors();
 
         let outcome = engine.evaluate(&grant, &request);
 
@@ -2864,11 +2778,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -2884,42 +2795,29 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
 
-        let custom_op = match CustomOperationName::new("upload") {
-            Ok(name) => name,
-            Err(error) => panic!("custom operation name should be valid: {error}"),
-        };
-
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let custom_op =
+            CustomOperationName::new("upload").expect("custom operation name should be valid");
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Custom(custom_op),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request.verify_selectors(),
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
+        )
+        .expect("evaluation request should be valid: {error}")
+        .verify_selectors();
 
         let outcome = engine.evaluate(&grant, &request);
 
@@ -3016,11 +2914,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3036,7 +2931,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -3045,33 +2940,21 @@ mod tests {
         // Capability is also disabled at type level.
         // Capability check runs first per spec Section 13, so we must get
         // CapabilityDisabled, NOT ResourceNotAllowed.
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "armor") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "armor")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
+        )
+        .expect("evaluation request should be valid");
         let outcome = engine.evaluate(&grant, &request);
 
         // CapabilityDisabled must come first — it is checked before resource
@@ -3174,11 +3057,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3194,7 +3074,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -3295,11 +3175,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3315,42 +3192,29 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
 
-        let custom_op = match CustomOperationName::new("upload") {
-            Ok(name) => name,
-            Err(error) => panic!("custom operation name should be valid: {error}"),
-        };
-
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        let custom_op =
+            CustomOperationName::new("upload").expect("custom operation name should be valid");
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let request = match EvaluationRequest::new(
+        let request = EvaluationRequest::new(
             RequestedOperation::Custom(custom_op),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request.verify_selectors(),
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
+        )
+        .expect("evaluation request should be valid: {error}")
+        .verify_selectors();
 
         let outcome = engine.evaluate(&grant, &request);
 
@@ -3401,15 +3265,9 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let raw = RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3425,7 +3283,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -3500,15 +3358,10 @@ mod tests {
         }"#;
 
         let make_grant = |json: &str, _trustgrant_id: &str| -> VerifiedTrustGrant {
-            let raw = match RawTrustGrantDocument::parse_json_str(json) {
-                Ok(document) => document,
-                Err(error) => panic!("raw document should parse: {error}"),
-            };
-            let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-                Ok(document) => document,
-                Err(error) => panic!("validated document should succeed: {error}"),
-            };
-
+            let raw =
+                RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
+            let validated = ValidatedTrustGrantDocument::try_from(raw)
+                .expect("validated document should succeed");
             VerifiedTrustGrant::new(
                 validated,
                 VerificationMetadata::new(
@@ -3524,9 +3377,7 @@ mod tests {
                             fixed_timestamp(2026, 4, 7, 12, 0, 0),
                             fixed_timestamp(2026, 4, 9, 12, 0, 0),
                         )
-                        .unwrap_or_else(|error| {
-                            panic!("revocation record should be valid: {error}")
-                        }),
+                        .expect("revocation record should be valid"),
                     ),
                 ),
             )
@@ -3591,14 +3442,9 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
+        let raw = RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3614,7 +3460,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -3656,15 +3502,10 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("multi-type raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("multi-type validated document should succeed: {error}"),
-        };
-
+        let raw = RawTrustGrantDocument::parse_json_str(json)
+            .expect("multi-type raw document should parse");
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("multi-type validated document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3680,39 +3521,29 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
     }
 
     fn recognize_request_for(resource_type: &str, namespace: &str) -> EvaluationRequest {
-        let mut resource = match ResourceContext::new(resource_type) {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
-        if let Err(error) = resource.insert_selector("namespace", namespace) {
-            panic!("resource selector should be valid: {error}");
-        }
+        let mut resource =
+            ResourceContext::new(resource_type).expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", namespace)
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        match EvaluationRequest::new(
+        EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, resource_type.to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        }
+        )
+        .expect("evaluation request should be valid")
     }
 
     #[test]
@@ -3753,7 +3584,6 @@ mod tests {
 
     // ── Mint-without-constraints (line 293 coverage) ──────────────────
 
-    #[allow(dead_code)]
     fn mint_grant_without_constraints() -> VerifiedTrustGrant {
         let raw = RawTrustGrantDocument {
             trustgrant_id: "tg_e0000000-0000-1000-a000-000000000008".into(),
@@ -3822,7 +3652,10 @@ mod tests {
                                 }),
                             }]),
                         },
-                        operations: None,
+                        operations: Some(RawOperationScope {
+                            allow: Some(vec!["create".into()]),
+                            deny: None,
+                        }),
                     },
                 )]),
             },
@@ -3846,13 +3679,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => {
-                panic!("validated mint-without-constraints document should succeed: {error}")
-            }
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated mint-without-constraints document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3868,7 +3696,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -3918,15 +3746,9 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        };
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
-
+        let raw = RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
         VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -3942,7 +3764,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         )
@@ -4032,11 +3854,8 @@ mod tests {
             interoperability_profile: None,
         };
 
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated all-scope document should succeed: {error}"),
-        };
-
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("validated all-scope document should succeed");
         let grant = VerifiedTrustGrant::new(
             validated,
             VerificationMetadata::new(
@@ -4052,7 +3871,7 @@ mod tests {
                         fixed_timestamp(2026, 4, 7, 12, 0, 0),
                         fixed_timestamp(2026, 4, 9, 12, 0, 0),
                     )
-                    .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
+                    .expect("revocation record should be valid"),
                 ),
             ),
         );
@@ -4076,48 +3895,254 @@ mod tests {
 
         // Build a resource context with 9+ namespace values to trigger HashSet path
         // in selector_matches_context (context_values.len() > 8).
-        let mut resource = match ResourceContext::new("item") {
-            Ok(resource) => resource,
-            Err(error) => panic!("resource context should be valid: {error}"),
-        };
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
         for i in 0..9 {
             let value = format!("namespace_{i}");
-            if let Err(error) = resource.insert_selector("namespace", &value) {
-                panic!("resource selector should be valid: {error}");
-            }
+            resource
+                .insert_selector("namespace", &value)
+                .expect("resource selector should be valid");
         }
         // Now insert the value that matches the grant's namespace selector ("weapons")
-        if let Err(error) = resource.insert_selector("namespace", "weapons") {
-            panic!("resource selector should be valid: {error}");
-        }
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
 
         let origin = origin();
-        let mut request = match EvaluationRequest::new(
+        let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
-            match AuthorityId::new("https://target.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid target authority: {error}"),
-            },
-            match AuthorityId::new("https://audience.example.com") {
-                Ok(authority) => authority,
-                Err(error) => panic!("valid audience authority: {error}"),
-            },
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
             resource,
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
-        ) {
-            Ok(request) => request,
-            Err(error) => panic!("evaluation request should be valid: {error}"),
-        };
-
-        if let Err(error) = request.insert_audience_principal_selector("actor", "player-123") {
-            panic!("audience principal selector should be valid: {error}");
-        }
+        )
+        .expect("evaluation request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("audience principal selector should be valid");
 
         let outcome = engine.evaluate(&grant, &request);
         assert!(
             outcome.decision().is_allowed(),
             "expected allow with matching selector via HashSet path, got deny: {:?}",
+            outcome.decision().deny_reason(),
+        );
+    }
+
+    #[test]
+    fn evaluation_denies_origin_authority_mismatch() {
+        // A request bound to an origin authority different from the grant's
+        // must be denied with OriginAuthorityMismatch before any scope check.
+        let engine = EvaluationEngine::new();
+        let grant = verified_grant();
+
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
+
+        let request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Recognize),
+            ResourceBinding::Existing(ResourceRef::new(
+                AuthorityId::new("https://other-origin.example.com")
+                    .expect("valid origin authority"),
+                "item".to_owned(),
+            )),
+            AuthorityId::new("https://target.example.com").expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
+            resource,
+            fixed_timestamp(2026, 4, 7, 13, 0, 0),
+        )
+        .expect("evaluation request should be valid");
+
+        let outcome = engine.evaluate(&grant, &request);
+
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::OriginAuthorityMismatch)
+        );
+    }
+
+    #[test]
+    fn evaluation_denies_target_not_allowed() {
+        // A target authority outside the grant's target_scope allow list must
+        // be denied with TargetNotAllowed.
+        let engine = EvaluationEngine::new();
+        let grant = verified_grant();
+
+        let mut resource = ResourceContext::new("item").expect("resource context should be valid");
+        resource
+            .insert_selector("namespace", "weapons")
+            .expect("resource selector should be valid");
+
+        let request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Recognize),
+            ResourceBinding::Existing(ResourceRef::new(
+                AuthorityId::new("https://issuer.example.com").expect("valid origin authority"),
+                "item".to_owned(),
+            )),
+            AuthorityId::new("https://unmatched-target.example.com")
+                .expect("valid target authority"),
+            AuthorityId::new("https://audience.example.com").expect("valid audience authority"),
+            resource,
+            fixed_timestamp(2026, 4, 7, 13, 0, 0),
+        )
+        .expect("evaluation request should be valid");
+
+        let outcome = engine.evaluate(&grant, &request);
+
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::TargetNotAllowed)
+        );
+    }
+
+    #[test]
+    fn evaluation_denies_audience_principal_denied_by_selector() {
+        // A principal scope that both allows and denies the actor must deny
+        // with AudiencePrincipalDenied (deny is subtractive and checked after
+        // allow).
+        let engine = EvaluationEngine::new();
+        let raw = RawTrustGrantDocument {
+            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174100".into(),
+            version: 0,
+            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174101".into(),
+            revision: 1,
+            supersedes: None,
+            supersession_policy: RawSupersessionPolicy::Coexist,
+            issuer_authority: "https://issuer.example.com".into(),
+            origin_authority: "https://issuer.example.com".into(),
+            active_owning_authority: "https://issuer.example.com".into(),
+            key_id: "root-key-1".into(),
+            target_scope: RawScope {
+                all: false,
+                allow: Some(vec![RawSelector {
+                    kind: "authority".into(),
+                    all: false,
+                    values: Some(vec!["https://target.example.com".into()]),
+                    expressions: None,
+                }]),
+                deny: None,
+            },
+            capabilities: RawCapabilities {
+                recognize: true,
+                mint: false,
+            },
+            default_audience_scope: None,
+            resource_scope: RawResourceScope {
+                types: std::collections::BTreeMap::from([(
+                    Utf16Key::new("item"),
+                    RawResourceType {
+                        all: false,
+                        allow: Some(vec![RawSelector {
+                            kind: "namespace".into(),
+                            all: false,
+                            values: Some(vec!["weapons".into()]),
+                            expressions: None,
+                        }]),
+                        deny: None,
+                        capabilities: RawTypeCapabilities {
+                            recognize: Some(true),
+                            mint: Some(false),
+                        },
+                        constraints: RawTypeConstraints {
+                            minting: RawMintingConstraints {
+                                max_total: None,
+                                max_per_user: None,
+                            },
+                            audience_scope: Some(vec![RawAudienceEntry {
+                                authority_id: "https://audience.example.com".into(),
+                                scope: RawScope {
+                                    all: true,
+                                    allow: None,
+                                    deny: None,
+                                },
+                                principal_scope: Some(RawScope {
+                                    all: false,
+                                    allow: Some(vec![RawSelector {
+                                        kind: "actor".into(),
+                                        all: false,
+                                        values: Some(vec!["player-123".into()]),
+                                        expressions: None,
+                                    }]),
+                                    deny: Some(vec![RawSelector {
+                                        kind: "actor".into(),
+                                        all: false,
+                                        values: Some(vec!["player-123".into()]),
+                                        expressions: None,
+                                    }]),
+                                }),
+                            }]),
+                        },
+                        operations: None,
+                    },
+                )]),
+            },
+            global_constraints: Some(RawGlobalConstraints {
+                time: Some(RawTimeWindow {
+                    not_before: fixed_timestamp(2026, 4, 7, 12, 0, 0),
+                    not_after: fixed_timestamp(2026, 4, 8, 12, 0, 0),
+                }),
+            }),
+            revocation: Some(RawRevocation {
+                revocable: true,
+                revocation_endpoint: "https://issuer.example.com/revocation".into(),
+                post_revocation_effect: PostRevocationEffect::BlockAll,
+            }),
+            issued_at: fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            signature: "base64-signature".into(),
+            issuer_principal: Some(RawPrincipal {
+                kind: "service".into(),
+                id: "issuer-worker".into(),
+            }),
+            interoperability_profile: None,
+        };
+
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
+
+        let grant = VerifiedTrustGrant::new(
+            validated,
+            VerificationMetadata::new(
+                fixed_timestamp(2026, 4, 7, 12, 0, 0),
+                VerificationPosture::Online,
+                signer_binding(),
+                ownership_record(),
+                VerifiedRevocationState::Checked(
+                    RevocationRecord::new(
+                        RevocationStatus::Active,
+                        RevocationSourceKind::Api,
+                        ProofFinality::Observed,
+                        fixed_timestamp(2026, 4, 7, 12, 0, 0),
+                        fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                    )
+                    .expect("revocation record should be valid"),
+                ),
+            ),
+        );
+
+        let outcome = engine.evaluate(&grant, &recognize_request());
+
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::AudiencePrincipalDenied)
+        );
+    }
+
+    #[test]
+    fn evaluation_allows_unconstrained_mint_without_context_fixture() {
+        // Exercises the mint_grant_without_constraints() fixture (line ~293):
+        // a mint request with no MintContext against a grant with NO minting
+        // constraints must be allowed.
+        let engine = EvaluationEngine::new();
+        let grant = mint_grant_without_constraints();
+        let request = mint_request(); // No .with_runtime_mint_context()
+
+        let outcome = engine.evaluate(&grant, &request);
+
+        assert!(
+            outcome.decision().is_allowed(),
+            "expected allow for unconstrained mint without context, got deny: {:?}",
             outcome.decision().deny_reason(),
         );
     }
@@ -4132,6 +4157,6 @@ mod tests {
     ) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
-            .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+            .expect("fixed timestamp should be valid")
     }
 }

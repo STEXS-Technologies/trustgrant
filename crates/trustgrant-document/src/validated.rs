@@ -1006,7 +1006,21 @@ fn validate_selector(raw: RawSelector) -> Result<ValidatedSelector, TrustGrantEr
     // AND the `authority_id` alias the evaluator registers in requests. Both
     // spellings must have their values case-normalized through AuthorityId so
     // an uppercase deny value cannot silently bypass (or an allow go dead).
-    let is_authority_kind = kind.kind_index() == Some(0) || kind.as_str() == "authority_id";
+    // The alias is recognized case-insensitively, matching how built-in kinds
+    // are classified.
+    let is_authority_kind =
+        kind.kind_index() == Some(0) || kind.as_str().eq_ignore_ascii_case("authority_id");
+
+    // Canonicalize every authority-kind spelling to the built-in `authority`
+    // classification. Without this, an uppercase alias (`AUTHORITY_ID`,
+    // `Authority_Id`) would stay a case-sensitive "Other" kind that never
+    // matches the evaluator's lowercase `authority_id` request entry — an
+    // inert allow/deny — and would diverge on the persisted rehydration path.
+    let kind = if is_authority_kind {
+        SelectorKind::new("authority")?
+    } else {
+        kind
+    };
     let values = if is_authority_kind {
         normalize_authority_selector_values(raw.values)?
     } else {
@@ -1073,22 +1087,71 @@ fn normalize_authority_selector_values(
     Ok(normalized)
 }
 
-/// Normalizes authority-kind expression arguments through [`AuthorityId`] so
-/// that e.g. `equals("HTTPS://X")` matches the lowercased request value.
+/// Normalizes authority-kind expression arguments so they match the
+/// authority-normalized request context values.
 ///
-/// Arguments that are not parseable as an authority identifier are kept
-/// verbatim (the expression still matches its literal form).
+/// - Arguments that are a complete authority identifier are normalized
+///   through [`AuthorityId`] (scheme and, for http(s), host lowercased).
+/// - URL-prefix-shaped pattern arguments (containing `://`) have their scheme
+///   and, for http(s), host lowercased; the remainder keeps its case.
+/// - Scheme-less pattern arguments (e.g. `contains("EVIL")`) are case-folded
+///   entirely, matching the host-lowercased request value.
+///
+/// The normalized argument is bounded by [`MAX_SELECTOR_VALUE_BYTES`] so an
+/// authority value cannot exceed the general selector-value limit when
+/// embedded as an expression argument.
 fn normalize_authority_selector_expressions(
     expressions: Option<Vec<CompactString>>,
 ) -> Result<Vec<SelectorExpression>, TrustGrantError> {
     let expressions = validate_selector_expressions(expressions)?;
-    Ok(expressions
-        .into_iter()
-        .map(|expression| match AuthorityId::new(expression.argument()) {
-            Ok(authority) => expression.with_argument(authority.as_str().to_owned()),
-            Err(_) => expression,
-        })
-        .collect())
+    let mut normalized = Vec::with_capacity(expressions.len());
+    for expression in expressions {
+        let argument = normalize_authority_expression_argument(expression.argument());
+        ensure_string_limit(
+            "selector.expression.argument",
+            &argument,
+            MAX_SELECTOR_VALUE_BYTES,
+        )?;
+        normalized.push(expression.with_argument(argument));
+    }
+    Ok(normalized)
+}
+
+/// Case-normalizes one authority-kind expression argument to the form the
+/// evaluator compares against.
+///
+/// See [`normalize_authority_selector_expressions`] for the normalization
+/// rules.
+fn normalize_authority_expression_argument(argument: &str) -> String {
+    if let Ok(authority) = AuthorityId::new(argument) {
+        return authority.as_str().to_owned();
+    }
+
+    // URL-prefix-shaped pattern: lowercase the scheme and, for http(s), the
+    // host; keep the remainder (path, query, fragment) intact so case-sensitive
+    // parts of the request value still match.
+    if let Some(prefix_end) = argument.find("://") {
+        let scheme = &argument[..prefix_end];
+        let after_scheme = argument[prefix_end..]
+            .strip_prefix("://")
+            .unwrap_or_default();
+        let host_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let (host, tail) = after_scheme.split_at(host_end);
+        let scheme_lower = scheme.to_lowercase();
+        let host_lower = if scheme_lower == "https" || scheme_lower == "http" {
+            host.to_lowercase()
+        } else {
+            host.to_owned()
+        };
+        return format!("{scheme_lower}://{host_lower}{tail}");
+    }
+
+    // Scheme-less pattern argument: case-fold entirely, matching the
+    // host-lowercased request value (e.g. `contains("EVIL")` matches
+    // `https://evil.example.com`).
+    argument.to_lowercase()
 }
 
 fn validate_selector_expressions(
@@ -1109,7 +1172,16 @@ fn validate_selector_expressions(
                 &expression,
                 Some(MAX_SELECTOR_EXPRESSION_BYTES),
             )?;
-            SelectorExpression::parse(&expression)
+            let expression = SelectorExpression::parse(&expression)?;
+            // Every selector value MUST be bounded, including values embedded
+            // as expression arguments (spec §2.2). The parsed argument is
+            // bounded by the same limit as `values[]` entries.
+            ensure_string_limit(
+                "selector.expression.argument",
+                expression.argument(),
+                MAX_SELECTOR_VALUE_BYTES,
+            )?;
+            Ok(expression)
         })
         .collect()
 }
@@ -1187,22 +1259,34 @@ fn normalize_non_empty_operation_names(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::collections::BTreeMap;
 
     use compact_str::CompactString;
 
     use super::{
-        ValidatedAudienceEntry, ValidatedOperationScope, ValidatedRevocation, ValidatedScope,
-        ValidatedSelector, ValidatedTrustGrantDocument,
+        ValidatedAudienceEntry, ValidatedCapabilities, ValidatedMintingConstraints,
+        ValidatedOperationScope, ValidatedPrincipal, ValidatedResourceType, ValidatedRevocation,
+        ValidatedScope, ValidatedSelector, ValidatedTimeWindow, ValidatedTrustGrantDocument,
+        ValidatedTypeCapabilities, ValidatedTypeConstraints,
     };
     use crate::raw::{
-        InteroperabilityProfile, RawAudienceEntry, RawGlobalConstraints, RawMintingConstraints,
-        RawOperationScope, RawResourceScope, RawResourceType, RawRevocation, RawScope, RawSelector,
-        RawTrustGrantDocument, RawTypeCapabilities, RawTypeConstraints,
+        InteroperabilityProfile, PostRevocationEffect, RawAudienceEntry, RawGlobalConstraints,
+        RawMintingConstraints, RawOperationScope, RawResourceScope, RawResourceType, RawRevocation,
+        RawScope, RawSelector, RawSupersessionPolicy, RawTrustGrantDocument, RawTypeCapabilities,
+        RawTypeConstraints,
     };
-    use trustgrant_domain::{AuthorityId, SelectorKind, Utf16Key};
+    use chrono::{DateTime, Utc};
+    use trustgrant_domain::{
+        AuthorityId, PrincipalId, PrincipalKind, ResourceTypeName, SelectorKind,
+        SupersessionPolicy, Utf16Key,
+    };
     use trustgrant_error::TrustGrantError;
     use trustgrant_error::limits::{
         MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_RESOURCE_TYPES,
@@ -1233,19 +1317,14 @@ mod tests {
           "issuer_principal":{"kind":"service","id":"issuer-worker"}
         }"#;
 
-        match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(document) => document,
-            Err(error) => panic!("raw document should parse: {error}"),
-        }
+        RawTrustGrantDocument::parse_json_str(json).expect("raw document should parse")
     }
 
     #[test]
     fn validated_document_keeps_lineage_and_ownership() {
         let raw = parse_valid_raw_document();
-        let validated = match ValidatedTrustGrantDocument::try_from(raw) {
-            Ok(document) => document,
-            Err(error) => panic!("validated document should succeed: {error}"),
-        };
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
 
         assert_eq!(
             validated.lineage().trustgrant_id().to_string(),
@@ -1634,9 +1713,8 @@ mod tests {
             selector.values = Some(vec!["a".into(), "a".into(), "b".into(), "a".into()]);
         }
 
-        let validated = ValidatedTrustGrantDocument::try_from(raw).unwrap_or_else(|e| {
-            panic!("document with duplicate selector values should be accepted: {e}")
-        });
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("document with duplicate selector values should be accepted");
 
         let selector = validated
             .target_scope()
@@ -1659,7 +1737,7 @@ mod tests {
         ));
 
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|e| panic!("non-revocable grant should validate: {e}"));
+            .expect("non-revocable grant should validate: {e}");
 
         let revocation = validated
             .revocation()
@@ -1673,7 +1751,7 @@ mod tests {
         raw.revocation = None;
 
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|e| panic!("grant without revocation should validate: {e}"));
+            .expect("grant without revocation should validate: {e}");
 
         assert!(validated.revocation().is_none());
     }
@@ -1684,7 +1762,7 @@ mod tests {
         raw.default_audience_scope = Some(vec![]);
 
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|e| panic!("empty audience scope should validate: {e}"));
+            .expect("empty audience scope should validate: {e}");
 
         assert!(validated.default_audience_scope().is_empty());
     }
@@ -1729,7 +1807,7 @@ mod tests {
             validated.is_ok(),
             "zero-length resource types should be accepted, got {validated:?}"
         );
-        let validated = validated.unwrap_or_else(|e| panic!("should be Ok: {e}"));
+        let validated = validated.expect("should be Ok: {e}");
         assert!(validated.resource_scope().is_empty());
     }
 
@@ -1755,8 +1833,8 @@ mod tests {
 
     #[test]
     fn validated_selector_rejects_all_true_with_non_empty_values() {
-        let kind = SelectorKind::new("authority")
-            .unwrap_or_else(|e| panic!("authority selector kind should be valid: {e}"));
+        let kind =
+            SelectorKind::new("authority").expect("authority selector kind should be valid: {e}");
         let result =
             ValidatedSelector::new(kind, true, vec!["https://example.com".to_owned()], vec![]);
         assert_eq!(result, Err(TrustGrantError::InvalidSelectorShape));
@@ -1764,8 +1842,8 @@ mod tests {
 
     #[test]
     fn validated_selector_rejects_all_false_with_no_values_or_expressions() {
-        let kind = SelectorKind::new("authority")
-            .unwrap_or_else(|e| panic!("authority selector kind should be valid: {e}"));
+        let kind =
+            SelectorKind::new("authority").expect("authority selector kind should be valid: {e}");
         let result = ValidatedSelector::new(kind, false, vec![], vec![]);
         assert_eq!(result, Err(TrustGrantError::InvalidSelectorShape));
     }
@@ -1802,7 +1880,7 @@ mod tests {
         let mut raw = parse_valid_raw_document();
         raw.global_constraints = Some(RawGlobalConstraints::new(None));
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|e| panic!("global constraints without time should validate: {e}"));
+            .expect("global constraints without time should validate: {e}");
         assert!(validated.global_time_window().is_none());
     }
 
@@ -1901,8 +1979,7 @@ mod tests {
             .types
             .insert(Utf16Key::new("badge"), item);
         // " item " would collide with "item"; a distinct name is fine.
-        ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("distinct types should validate: {error}"));
+        ValidatedTrustGrantDocument::try_from(raw).expect("distinct types should validate");
     }
 
     // ── B4: interoperability profile validation ──────────────────────
@@ -1911,8 +1988,8 @@ mod tests {
     fn validated_document_accepts_valid_interoperability_profile() {
         let mut raw = parse_valid_raw_document();
         raw.interoperability_profile = Some(InteroperabilityProfile::new("shared_inventory_v1", 1));
-        let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("profile should validate: {error}"));
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("profile should validate");
         assert_eq!(
             validated
                 .interoperability_profile()
@@ -1968,8 +2045,8 @@ mod tests {
             true,
             "  https://issuer.example.com/revocation  ",
         ));
-        let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("endpoint should validate: {error}"));
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("endpoint should validate");
         assert_eq!(
             validated
                 .revocation()
@@ -1985,6 +2062,29 @@ mod tests {
     fn validated_document_rejects_audience_entry_without_principal_scope() {
         let mut raw = parse_valid_raw_document();
         raw.default_audience_scope = Some(vec![RawAudienceEntry::new(
+            "https://audience.example.com",
+            RawScope::all(),
+            None,
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::AudienceEntryWithoutPrincipalScope {
+                authority_id: "https://audience.example.com".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_audience_entry_without_principal_scope_in_type_constraints() {
+        let mut raw = parse_valid_raw_document();
+        let item = raw
+            .resource_scope
+            .types
+            .values_mut()
+            .next()
+            .expect("fixture must have an item type");
+        item.constraints.audience_scope = Some(vec![RawAudienceEntry::new(
             "https://audience.example.com",
             RawScope::all(),
             None,
@@ -2027,8 +2127,7 @@ mod tests {
                 Some(vec!["create.badge".into()]),
             ));
         }
-        ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("distinct allow/deny should validate: {error}"));
+        ValidatedTrustGrantDocument::try_from(raw).expect("distinct allow/deny should validate");
     }
 
     // ── B9: authority selector values are normalized ─────────────────
@@ -2040,8 +2139,8 @@ mod tests {
             "authority",
             vec!["HTTPS://TARGET.EXAMPLE.COM".into()],
         )]);
-        let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("authority selector should validate: {error}"));
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("authority selector should validate");
         let selector = validated
             .target_scope()
             .allow()
@@ -2078,7 +2177,7 @@ mod tests {
             vec!["HTTPS://TARGET.EXAMPLE.COM".into()],
         )]);
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("authority_id selector should validate: {error}"));
+            .expect("authority_id selector should validate");
         let selector = validated
             .target_scope()
             .allow()
@@ -2115,7 +2214,7 @@ mod tests {
             expressions: Some(vec!["equals(\"HTTPS://TARGET.EXAMPLE.COM\")".into()]),
         }]);
         let validated = ValidatedTrustGrantDocument::try_from(raw)
-            .unwrap_or_else(|error| panic!("expression selector should validate: {error}"));
+            .expect("expression selector should validate");
         let selector = validated
             .target_scope()
             .allow()
@@ -2129,6 +2228,238 @@ mod tests {
             expression.argument(),
             "https://target.example.com",
             "authority-kind expression arguments must be lowercased"
+        );
+    }
+
+    // ── F2: the `authority_id` alias is recognized case-insensitively ─────
+
+    #[test]
+    fn validated_document_normalizes_uppercase_authority_id_alias() {
+        // A selector with kind "AUTHORITY_ID" must behave identically to
+        // "authority_id": values normalized through AuthorityId and the kind
+        // canonicalized to the built-in Authority classification so the
+        // evaluator's lowercase `authority_id` request entry still matches.
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "AUTHORITY_ID",
+            vec!["HTTPS://TARGET.EXAMPLE.COM".into()],
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("AUTHORITY_ID selector should validate");
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        assert_eq!(
+            selector.kind().kind_index(),
+            Some(0),
+            "the alias must classify as the Authority built-in kind"
+        );
+        assert_eq!(
+            selector.kind().as_str(),
+            "authority",
+            "the alias must canonicalize to the built-in authority spelling"
+        );
+        assert_eq!(
+            selector.values(),
+            &["https://target.example.com"],
+            "AUTHORITY_ID alias values must be lowercased"
+        );
+    }
+
+    #[test]
+    fn validated_document_normalizes_mixed_case_authority_id_alias() {
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "Authority_Id",
+            vec!["HTTPS://TARGET.EXAMPLE.COM".into()],
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("Authority_Id selector should validate");
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        assert_eq!(selector.kind().kind_index(), Some(0));
+        assert_eq!(selector.kind().as_str(), "authority");
+        assert_eq!(selector.values(), &["https://target.example.com"]);
+    }
+
+    #[test]
+    fn validated_document_rejects_invalid_uppercase_authority_id_alias_value() {
+        // The authority-identifier requirement must apply to the uppercase
+        // alias spelling too, not just the lowercase one.
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "AUTHORITY_ID",
+            vec!["not-an-authority".into()],
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::InvalidAuthorityIdMissingScheme)
+        );
+    }
+
+    // ── F3: authority-kind pattern expression arguments are normalized ────
+
+    #[test]
+    fn validated_document_normalizes_authority_pattern_expression_arguments() {
+        // Scheme-less substring/prefix patterns are the common deny form.
+        // `contains("EVIL")` must fire against the host-lowercased request
+        // value `https://evil.example.com`, so the argument is case-folded.
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector {
+            kind: "authority".into(),
+            all: false,
+            values: None,
+            expressions: Some(vec![
+                r#"contains("EVIL")"#.into(),
+                r#"startsWith("HTTPS://")"#.into(),
+                r#"contains("HTTPS://EVIL.EXAMPLE.COM/ADMIN")"#.into(),
+            ]),
+        }]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("expression selector should validate");
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        let [scheme_less, url_prefix, url_host_path] = selector.expressions() else {
+            panic!("expected exactly three expressions");
+        };
+        assert_eq!(
+            scheme_less.argument(),
+            "evil",
+            "scheme-less pattern arguments are case-folded entirely"
+        );
+        assert_eq!(
+            url_prefix.argument(),
+            "https://",
+            "URL-prefix patterns have their scheme lowercased"
+        );
+        assert_eq!(
+            url_host_path.argument(),
+            "https://evil.example.com/ADMIN",
+            "URL-prefix patterns keep the case-sensitive path intact"
+        );
+
+        // The normalized deny fires against the request's normalized value.
+        assert!(scheme_less.matches("https://evil.example.com"));
+        assert!(url_prefix.matches("https://evil.example.com"));
+        assert!(url_host_path.matches("https://evil.example.com/ADMIN"));
+    }
+
+    // ── F4: expression arguments respect MAX_SELECTOR_VALUE_BYTES ────────
+
+    #[test]
+    fn validated_document_accepts_expression_argument_at_value_limit() {
+        let mut raw = parse_valid_raw_document();
+        let argument = "a".repeat(MAX_SELECTOR_VALUE_BYTES);
+        if let Some(selector) = raw
+            .target_scope
+            .allow
+            .as_mut()
+            .and_then(|selectors| selectors.first_mut())
+        {
+            selector.kind = "namespace".into();
+            selector.values = None;
+            selector.expressions = Some(vec![format!("contains(\"{argument}\")").into()]);
+        }
+        ValidatedTrustGrantDocument::try_from(raw)
+            .expect("expression argument at the limit should validate");
+    }
+
+    #[test]
+    fn validated_document_rejects_expression_argument_over_value_limit() {
+        let mut raw = parse_valid_raw_document();
+        let argument = "a".repeat(MAX_SELECTOR_VALUE_BYTES + 1);
+        if let Some(selector) = raw
+            .target_scope
+            .allow
+            .as_mut()
+            .and_then(|selectors| selectors.first_mut())
+        {
+            selector.kind = "namespace".into();
+            selector.values = None;
+            selector.expressions = Some(vec![format!("contains(\"{argument}\")").into()]);
+        }
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::StringTooLong {
+                field: "selector.expression.argument",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_authority_expression_argument_over_value_limit() {
+        // An authority value embedded as an expression argument is bounded by
+        // the same MAX_SELECTOR_VALUE_BYTES as a `values[]` entry, so it
+        // cannot smuggle in a larger value behind expression syntax.
+        let mut raw = parse_valid_raw_document();
+        let argument = format!(
+            "HTTPS://{}.EXAMPLE.COM",
+            "a".repeat(MAX_SELECTOR_VALUE_BYTES)
+        );
+        raw.target_scope = RawScope::allow(vec![RawSelector {
+            kind: "authority".into(),
+            all: false,
+            values: None,
+            expressions: Some(vec![format!("contains(\"{argument}\")").into()]),
+        }]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::StringTooLong {
+                field: "selector.expression.argument",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_accepts_value_at_limit_for_general_kind() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(selector) = raw
+            .target_scope
+            .allow
+            .as_mut()
+            .and_then(|selectors| selectors.first_mut())
+        {
+            selector.kind = "namespace".into();
+            selector.values = Some(vec!["a".repeat(MAX_SELECTOR_VALUE_BYTES).into()]);
+            selector.expressions = None;
+        }
+        ValidatedTrustGrantDocument::try_from(raw)
+            .expect("values[] entry at the limit should validate");
+    }
+
+    #[test]
+    fn validated_document_rejects_value_over_limit_for_general_kind() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(selector) = raw
+            .target_scope
+            .allow
+            .as_mut()
+            .and_then(|selectors| selectors.first_mut())
+        {
+            selector.kind = "namespace".into();
+            selector.values = Some(vec!["a".repeat(MAX_SELECTOR_VALUE_BYTES + 1).into()]);
+            selector.expressions = None;
+        }
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::StringTooLong {
+                field: "selector.value",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
         );
     }
 
@@ -2165,9 +2496,8 @@ mod tests {
         assert_eq!(value.len(), MAX_SELECTOR_VALUE_BYTES);
         raw.target_scope =
             RawScope::allow(vec![RawSelector::values("authority", vec![value.into()])]);
-        ValidatedTrustGrantDocument::try_from(raw).unwrap_or_else(|error| {
-            panic!("authority value at the limit should validate: {error}")
-        });
+        ValidatedTrustGrantDocument::try_from(raw)
+            .expect("authority value at the limit should validate");
     }
 
     // ── D5: valid-by-construction constructors ─────────────────────────
@@ -2187,7 +2517,7 @@ mod tests {
             true,
             CompactString::from("  https://issuer.example.com/revocation  "),
         )
-        .unwrap_or_else(|error| panic!("endpoint should validate: {error}"));
+        .expect("endpoint should validate");
         assert_eq!(
             revocation.revocation_endpoint(),
             "https://issuer.example.com/revocation"
@@ -2198,23 +2528,449 @@ mod tests {
     fn validated_audience_entry_principal_scope_is_always_present() {
         // The constructor now requires a concrete principal scope; the accessor
         // always yields Some.
-        let actor_kind = SelectorKind::new("actor")
-            .unwrap_or_else(|error| panic!("kind should be valid: {error}"));
+        let actor_kind = SelectorKind::new("actor").expect("kind should be valid");
         let selector =
             ValidatedSelector::new(actor_kind, false, vec!["player-123".to_owned()], Vec::new())
-                .unwrap_or_else(|error| panic!("selector should be valid: {error}"));
+                .expect("selector should be valid");
         let entry = ValidatedAudienceEntry::new(
-            AuthorityId::new("https://audience.example.com")
-                .unwrap_or_else(|error| panic!("authority should be valid: {error}")),
+            AuthorityId::new("https://audience.example.com").expect("authority should be valid"),
             ValidatedScope::new("audience", true, Vec::new(), Vec::new())
-                .unwrap_or_else(|error| panic!("scope should be valid: {error}")),
+                .expect("scope should be valid"),
             ValidatedScope::new("audience", false, vec![selector], Vec::new())
-                .unwrap_or_else(|error| panic!("principal scope should be valid: {error}")),
+                .expect("principal scope should be valid"),
         );
         assert_eq!(
             entry.principal_scope().allow().len(),
             1,
             "principal scope must always be present on a validated entry"
         );
+    }
+
+    // ── ValidatedResourceType::new scope-shape branches ────────────────
+
+    #[test]
+    fn validated_resource_type_new_rejects_all_true_with_non_empty_allow() {
+        let selector = ValidatedSelector::new(
+            SelectorKind::new("namespace").expect("kind should be valid"),
+            false,
+            vec!["weapons".to_owned()],
+            Vec::new(),
+        )
+        .expect("selector should be valid");
+
+        let result = ValidatedResourceType::new(
+            true,
+            vec![selector],
+            Vec::new(),
+            ValidatedTypeCapabilities::new(None, None),
+            ValidatedTypeConstraints::new(ValidatedMintingConstraints::new(None, None), Vec::new()),
+            None,
+        );
+        assert_eq!(
+            result,
+            Err(TrustGrantError::InvalidScopeShape("resource_scope.types"))
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_resource_type_all_true_with_allow() {
+        let mut raw = parse_valid_raw_document();
+        if let Some(item) = raw.resource_scope.types.get_mut("item") {
+            item.all = true;
+            item.allow = Some(vec![RawSelector::values(
+                "namespace",
+                vec!["weapons".into()],
+            )]);
+        }
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::InvalidScopeShape("resource_scope.types"))
+        );
+    }
+
+    // ── non-authority selector value limit (values[] path) ─────────────
+
+    #[test]
+    fn validated_document_rejects_non_authority_selector_with_too_many_values() {
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector::values(
+            "namespace",
+            (0..=MAX_SELECTOR_VALUES_PER_SELECTOR)
+                .map(|index| format!("value_{index}").into())
+                .collect(),
+        )]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "selector.values",
+                max_items: MAX_SELECTOR_VALUES_PER_SELECTOR,
+            })
+        );
+    }
+
+    // ── authority-kind pattern expression with a non-http scheme ──────
+
+    #[test]
+    fn validated_document_keeps_non_http_scheme_pattern_host_case() {
+        // A URL-prefix-shaped argument that is not a complete authority (empty
+        // scheme) keeps its host case: there is no http(s) scheme to lowercase.
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector {
+            kind: "authority".into(),
+            all: false,
+            values: None,
+            expressions: Some(vec!["contains(\"://EVIL.example.com/path\")".into()]),
+        }]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("expression selector should validate");
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        let expression = selector
+            .expressions()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one expression"));
+        assert_eq!(
+            expression.argument(),
+            "://EVIL.example.com/path",
+            "a non-http scheme-less prefix keeps its host case"
+        );
+    }
+
+    // ── normalization may expand a value past the byte limit ──────────
+
+    #[test]
+    fn validated_document_rejects_authority_value_that_expands_on_normalization() {
+        // 'İ' is 2 bytes raw but lowercases to a 3-byte sequence, so a raw
+        // value within the byte limit can expand past MAX_SELECTOR_VALUE_BYTES
+        // after normalization and must be rejected.
+        let mut raw = parse_valid_raw_document();
+        let host = "İ".repeat(120);
+        let value = format!("https://{host}");
+        assert!(value.len() <= MAX_SELECTOR_VALUE_BYTES);
+        raw.target_scope =
+            RawScope::allow(vec![RawSelector::values("authority", vec![value.into()])]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::StringTooLong {
+                field: "selector.value",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn validated_document_rejects_authority_expression_argument_that_expands_on_normalization() {
+        // A scheme-less authority-kind expression argument is case-folded in
+        // full; 'İ' expansion can push the normalized argument past the byte
+        // limit even though the raw argument is within it.
+        let mut raw = parse_valid_raw_document();
+        let argument = "İ".repeat(120);
+        raw.target_scope = RawScope::allow(vec![RawSelector {
+            kind: "authority".into(),
+            all: false,
+            values: None,
+            expressions: Some(vec![format!("contains(\"{argument}\")").into()]),
+        }]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw);
+        assert_eq!(
+            validated,
+            Err(TrustGrantError::StringTooLong {
+                field: "selector.expression.argument",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+    }
+
+    // ── accessor coverage: every validated type's read accessors ─────────
+
+    #[test]
+    fn validated_document_accessors_expose_all_fields() {
+        let raw = parse_valid_raw_document();
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("fixture document should validate");
+
+        // Document-level accessors.
+        assert_eq!(
+            validated.issuer_authority().as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(
+            validated
+                .ownership_authority_state()
+                .origin_authority()
+                .as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(validated.key_id().as_str(), "root-key-1");
+        assert!(!validated.target_scope().all());
+        assert!(validated.capabilities().recognize());
+        assert_eq!(validated.default_audience_scope().len(), 1);
+        assert!(
+            validated.resource_scope().contains_key(
+                &ResourceTypeName::new("item").expect("resource type should be valid")
+            )
+        );
+        assert!(validated.global_time_window().is_some());
+        assert!(validated.revocation().is_some());
+        assert_eq!(
+            validated
+                .issued_at()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+            "2026-04-07T12:00:00Z"
+        );
+        assert_eq!(validated.signature(), "base64-signature");
+        assert!(validated.issuer_principal().is_some());
+        assert!(validated.interoperability_profile().is_none());
+    }
+
+    #[test]
+    fn validated_document_nested_type_accessors_expose_state() {
+        let raw = parse_valid_raw_document();
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("fixture document should validate");
+
+        // ValidatedScope accessors (target scope).
+        let target = validated.target_scope();
+        assert!(!target.all());
+        assert_eq!(target.allow().len(), 1);
+        assert!(target.deny().is_empty());
+        let allow_selector = target
+            .allow()
+            .first()
+            .expect("target scope should have an allow selector");
+        assert_eq!(allow_selector.kind().as_str(), "authority");
+        assert!(!allow_selector.all());
+        assert_eq!(allow_selector.values(), &["https://target.example.com"]);
+        assert!(allow_selector.expressions().is_empty());
+
+        // ValidatedCapabilities.
+        assert!(validated.capabilities().recognize());
+        assert!(!validated.capabilities().mint());
+
+        // ValidatedAudienceEntry.
+        let audience = validated
+            .default_audience_scope()
+            .first()
+            .expect("audience should have an entry");
+        assert_eq!(
+            audience.authority_id().as_str(),
+            "https://audience.example.com"
+        );
+        assert!(audience.scope().all());
+        assert_eq!(
+            audience
+                .principal_scope()
+                .allow()
+                .first()
+                .expect("principal scope should have a selector")
+                .values(),
+            &["player-123"]
+        );
+
+        // ValidatedResourceType + nested constraints/capabilities/operations.
+        let item = validated
+            .resource_scope()
+            .get(&ResourceTypeName::new("item").expect("resource type should be valid"))
+            .expect("item resource type should be present");
+        assert!(!item.all());
+        assert_eq!(item.allow().len(), 1);
+        assert!(item.deny().is_empty());
+        assert_eq!(item.capabilities().recognize(), Some(true));
+        assert_eq!(item.capabilities().mint(), Some(false));
+        assert_eq!(item.constraints().minting().max_total(), Some(10));
+        assert_eq!(item.constraints().minting().max_per_user(), Some(1));
+        assert!(item.constraints().audience_scope().is_empty());
+        let operations = item.operations().expect("item should declare operations");
+        assert_eq!(operations.allow().len(), 1);
+        assert!(operations.deny().is_empty());
+
+        // ValidatedTimeWindow.
+        let window = validated
+            .global_time_window()
+            .expect("global time window should be set");
+        assert_eq!(
+            window.not_before().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-04-07T12:00:00Z"
+        );
+        assert_eq!(
+            window.not_after().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-04-08T12:00:00Z"
+        );
+
+        // ValidatedRevocation.
+        let revocation = validated.revocation().expect("revocation should be set");
+        assert!(revocation.revocable());
+        assert_eq!(
+            revocation.revocation_endpoint(),
+            "https://issuer.example.com/revocation"
+        );
+        assert_eq!(
+            revocation.post_revocation_effect(),
+            PostRevocationEffect::BlockAll
+        );
+
+        // ValidatedPrincipal.
+        let principal = validated
+            .issuer_principal()
+            .expect("issuer principal should be set");
+        assert_eq!(principal.kind().as_str(), "service");
+        assert_eq!(principal.id().as_str(), "issuer-worker");
+    }
+
+    // ── ValidatedRevocation::with_post_revocation_effect ─────────────
+
+    #[test]
+    fn validated_revocation_with_effect_overrides_default() {
+        let revocation = ValidatedRevocation::new(
+            true,
+            CompactString::from("https://issuer.example.com/revocation"),
+        )
+        .expect("revocation should validate")
+        .with_post_revocation_effect(PostRevocationEffect::BlockMintingOnly);
+        assert_eq!(
+            revocation.post_revocation_effect(),
+            PostRevocationEffect::BlockMintingOnly
+        );
+    }
+
+    // ── ValidatedPrincipal::new direct constructor ───────────────────
+
+    #[test]
+    fn validated_principal_new_stores_kind_and_id() {
+        let principal = ValidatedPrincipal::new(
+            PrincipalKind::new("user").expect("kind should be valid"),
+            PrincipalId::new("alice").expect("id should be valid"),
+        );
+        assert_eq!(principal.kind().as_str(), "user");
+        assert_eq!(principal.id().as_str(), "alice");
+    }
+
+    // ── remaining try_from branches ───────────────────────────────────
+
+    #[test]
+    fn validated_document_rejects_nonzero_version() {
+        let mut raw = parse_valid_raw_document();
+        raw.version = 1;
+        assert_eq!(
+            ValidatedTrustGrantDocument::try_from(raw),
+            Err(TrustGrantError::InvalidProtocolVersion(1))
+        );
+    }
+
+    #[test]
+    fn validated_document_supersede_previous_policy_is_preserved() {
+        let mut raw = parse_valid_raw_document();
+        raw.supersession_policy = RawSupersessionPolicy::SupersedePrevious;
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("supersede_previous policy should validate");
+        assert_eq!(
+            validated.lineage().supersession_policy(),
+            SupersessionPolicy::SupersedePrevious
+        );
+    }
+
+    #[test]
+    fn validated_document_accepts_absent_global_constraints() {
+        let mut raw = parse_valid_raw_document();
+        raw.global_constraints = None;
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("absent global constraints should validate");
+        assert!(validated.global_time_window().is_none());
+    }
+
+    // ── direct constructor error branches ─────────────────────────────
+
+    #[test]
+    fn validated_selector_new_rejects_all_true_with_values() {
+        let result = ValidatedSelector::new(
+            SelectorKind::new("namespace").expect("kind should be valid"),
+            true,
+            vec!["value".into()],
+            vec![],
+        );
+        assert_eq!(result, Err(TrustGrantError::InvalidSelectorShape));
+    }
+
+    #[test]
+    fn validated_selector_new_rejects_all_false_with_no_values_or_expressions() {
+        let result = ValidatedSelector::new(
+            SelectorKind::new("namespace").expect("kind should be valid"),
+            false,
+            vec![],
+            vec![],
+        );
+        assert_eq!(result, Err(TrustGrantError::InvalidSelectorShape));
+    }
+
+    #[test]
+    fn validated_selector_new_accepts_all_true() {
+        let selector = ValidatedSelector::new(
+            SelectorKind::new("namespace").expect("kind should be valid"),
+            true,
+            vec![],
+            vec![],
+        )
+        .expect("all-true selector with no values should be valid");
+        assert!(selector.all());
+        assert!(selector.values().is_empty());
+        assert!(selector.expressions().is_empty());
+    }
+
+    #[test]
+    fn validated_scope_new_accepts_all_true() {
+        let scope = ValidatedScope::new("target_scope", true, vec![], vec![])
+            .expect("all-true scope with no allow selectors should be valid");
+        assert!(scope.all());
+        assert!(scope.allow().is_empty());
+        assert!(scope.deny().is_empty());
+    }
+
+    #[test]
+    fn validated_operation_scope_new_rejects_empty_allow() {
+        assert_eq!(
+            ValidatedOperationScope::new(vec![], vec![]),
+            Err(TrustGrantError::InvalidScopeShape("operations"))
+        );
+    }
+
+    #[test]
+    fn validated_time_window_new_rejects_inverted_bounds() {
+        assert_eq!(
+            ValidatedTimeWindow::new(
+                DateTime::parse_from_rfc3339("2026-04-08T12:00:00Z")
+                    .expect("timestamp should parse")
+                    .with_timezone(&Utc),
+                DateTime::parse_from_rfc3339("2026-04-07T12:00:00Z")
+                    .expect("timestamp should parse")
+                    .with_timezone(&Utc),
+            ),
+            Err(TrustGrantError::InvalidTimeWindow)
+        );
+    }
+
+    #[test]
+    fn validated_capabilities_new_and_type_constraint_constructors() {
+        let capabilities = ValidatedCapabilities::new(true, false);
+        assert!(capabilities.recognize());
+        assert!(!capabilities.mint());
+
+        let type_capabilities = ValidatedTypeCapabilities::new(Some(true), None);
+        assert_eq!(type_capabilities.recognize(), Some(true));
+        assert_eq!(type_capabilities.mint(), None);
+
+        let minting = ValidatedMintingConstraints::new(Some(10), None);
+        assert_eq!(minting.max_total(), Some(10));
+        assert_eq!(minting.max_per_user(), None);
+
+        let constraints = ValidatedTypeConstraints::new(minting, vec![]);
+        assert_eq!(constraints.minting().max_total(), Some(10));
+        assert!(constraints.audience_scope().is_empty());
     }
 }

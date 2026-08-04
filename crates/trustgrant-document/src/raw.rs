@@ -566,7 +566,22 @@ impl RawRevocation {
 
 #[cfg(test)]
 mod tests {
-    use super::RawTrustGrantDocument;
+    #![allow(
+        clippy::panic,
+        clippy::expect_used,
+        clippy::unwrap_used,
+        clippy::unwrap_in_result
+    )]
+    use super::{
+        InteroperabilityProfile, PostRevocationEffect, RawAudienceEntry, RawCapabilities,
+        RawGlobalConstraints, RawMintingConstraints, RawOperationScope, RawPrincipal,
+        RawResourceScope, RawResourceType, RawRevocation, RawScope, RawSelector,
+        RawSupersessionPolicy, RawTimeWindow, RawTrustGrantDocument, RawTypeCapabilities,
+        RawTypeConstraints,
+    };
+    use chrono::{DateTime, Utc};
+    use compact_str::CompactString;
+    use trustgrant_domain::Utf16Key;
     use trustgrant_error::TrustGrantError;
     use trustgrant_error::limits::MAX_TRUSTGRANT_JSON_BYTES;
 
@@ -637,10 +652,8 @@ mod tests {
           "signature":"base64-signature",
           "issuer_principal":null
         }"#;
-        let raw = match RawTrustGrantDocument::parse_json_str(json) {
-            Ok(doc) => doc,
-            Err(_) => return,
-        };
+        let raw = RawTrustGrantDocument::parse_json_str(json)
+            .expect("document with empty resource scope types should parse");
         assert!(raw.resource_scope.types.is_empty());
     }
 
@@ -769,5 +782,148 @@ mod tests {
             RawTrustGrantDocument::parse_json_str(&json),
             Err(TrustGrantError::InvalidJsonDocument)
         );
+    }
+
+    // ── constructors and accessors ────────────────────────────────────
+
+    #[test]
+    fn parse_json_bytes_round_trips_document() {
+        let json = r#"{
+          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "version":0,
+          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "revision":1,
+          "supersession_policy":"coexist",
+          "issuer_authority":"https://issuer.example.com",
+          "origin_authority":"https://issuer.example.com",
+          "active_owning_authority":"https://issuer.example.com",
+          "key_id":"root-key-1",
+          "target_scope":{"all":true,"allow":null,"deny":null},
+          "capabilities":{"recognize":true,"mint":false},
+          "resource_scope":{"types":{}},
+          "issued_at":"2026-04-07T12:00:00Z",
+          "signature":"base64-signature"
+        }"#;
+        let parsed = RawTrustGrantDocument::parse_json_bytes(json.as_bytes())
+            .expect("document should parse from bytes");
+        let reserialized = parsed
+            .to_json_string()
+            .expect("document should reserialize");
+        let reparsed = RawTrustGrantDocument::parse_json_str(&reserialized)
+            .expect("reserialized document should parse");
+        assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn supersession_policy_as_str_covers_both_variants() {
+        assert_eq!(RawSupersessionPolicy::Coexist.as_str(), "coexist");
+        assert_eq!(
+            RawSupersessionPolicy::SupersedePrevious.as_str(),
+            "supersede_previous"
+        );
+    }
+
+    #[test]
+    fn raw_constructors_store_their_fields() {
+        let principal = RawPrincipal::new("service", "issuer-worker");
+        assert_eq!(principal.kind, "service");
+        assert_eq!(principal.id, "issuer-worker");
+
+        let all_scope = RawScope::all();
+        assert!(all_scope.all);
+        assert!(all_scope.allow.is_none());
+
+        let selector = RawSelector::values("authority", vec!["https://target.example.com".into()]);
+        let allow_scope = RawScope::allow(vec![selector]);
+        assert!(!allow_scope.all);
+        assert_eq!(allow_scope.allow.as_ref().unwrap().len(), 1);
+
+        let custom_scope = RawScope::new(false, None, Some(vec![]));
+        assert!(!custom_scope.all);
+        assert!(custom_scope.deny.as_ref().is_some_and(Vec::is_empty));
+
+        let all_selector = RawSelector::all("namespace");
+        assert!(all_selector.all);
+        let expr_selector = RawSelector::expressions(
+            "authority",
+            vec!["contains(\"https://target.example.com\")".into()],
+        );
+        assert!(expr_selector.expressions.as_ref().unwrap().len() == 1);
+        let custom_selector = RawSelector::new("actor", false, None, None);
+        assert_eq!(custom_selector.kind, "actor");
+
+        let capabilities = RawCapabilities::new(true, false);
+        assert!(capabilities.recognize);
+        assert!(!capabilities.mint);
+
+        let type_capabilities = RawTypeCapabilities::new(Some(true), None);
+        assert_eq!(type_capabilities.recognize, Some(true));
+        assert_eq!(type_capabilities.mint, None);
+
+        let minting = RawMintingConstraints::new(Some(10), Some(1));
+        assert_eq!(minting.max_total, Some(10));
+        assert_eq!(minting.max_per_user, Some(1));
+
+        let type_constraints = RawTypeConstraints::new(minting, None);
+        assert!(type_constraints.audience_scope.is_none());
+
+        let operations = RawOperationScope::allow(vec!["recognize".into()]);
+        assert!(operations.allow.as_ref().is_some_and(|ops| ops.len() == 1));
+        let custom_operations = RawOperationScope::new(None, Some(vec!["evil".into()]));
+        assert!(
+            custom_operations
+                .deny
+                .as_ref()
+                .is_some_and(|ops| ops.len() == 1)
+        );
+
+        let time = RawTimeWindow::new(
+            DateTime::parse_from_rfc3339("2026-04-07T12:00:00Z")
+                .expect("timestamp should parse")
+                .with_timezone(&Utc),
+            DateTime::parse_from_rfc3339("2026-04-08T12:00:00Z")
+                .expect("timestamp should parse")
+                .with_timezone(&Utc),
+        );
+        let global = RawGlobalConstraints::new(Some(time));
+        assert!(global.time.is_some());
+
+        let audience = RawAudienceEntry::new(
+            "https://audience.example.com",
+            RawScope::all(),
+            Some(RawScope::allow(vec![])),
+        );
+        assert_eq!(audience.authority_id, "https://audience.example.com");
+        assert!(audience.principal_scope.is_some());
+
+        let profile = InteroperabilityProfile::new("w3c-tg", 1);
+        assert_eq!(profile.name(), "w3c-tg");
+        assert_eq!(profile.version(), 1);
+
+        let revocation = RawRevocation::new(true, "https://issuer.example.com/revocation")
+            .with_post_revocation_effect(PostRevocationEffect::BlockMintingOnly);
+        assert!(revocation.revocable);
+        assert_eq!(
+            revocation.revocation_endpoint,
+            "https://issuer.example.com/revocation"
+        );
+        assert_eq!(
+            revocation.post_revocation_effect,
+            PostRevocationEffect::BlockMintingOnly
+        );
+
+        let resource_type = RawResourceType::new(
+            true,
+            None,
+            None,
+            type_capabilities,
+            type_constraints,
+            Some(operations),
+        );
+        assert!(resource_type.all);
+        let mut types = std::collections::BTreeMap::new();
+        types.insert(Utf16Key::new(CompactString::from("item")), resource_type);
+        let resource_scope = RawResourceScope::new(types);
+        assert_eq!(resource_scope.types.len(), 1);
     }
 }

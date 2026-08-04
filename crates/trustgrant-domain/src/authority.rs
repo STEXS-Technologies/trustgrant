@@ -206,7 +206,12 @@ impl OwnershipAuthorityState {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use trustgrant_error::limits::MAX_AUTHORITY_ID_BYTES;
 
@@ -246,32 +251,32 @@ mod tests {
     #[test]
     fn authority_id_lowercases_only_scheme_and_https_host() {
         // The scheme prefix is lowercased.
-        let did_id = AuthorityId::new("DiD:example:issuer")
-            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
+        let did_id =
+            AuthorityId::new("DiD:example:issuer").expect("did authority should be valid: {e}");
         assert_eq!(did_id.as_str(), "did:example:issuer");
 
         // The https host is lowercased.
         let https_id = AuthorityId::new("HTTPS://AUDIENCE.Example.com/Path/Part")
-            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+            .expect("https authority should be valid: {e}");
         assert_eq!(https_id.as_str(), "https://audience.example.com/Path/Part");
     }
 
     #[test]
     fn authority_id_keeps_method_specific_part_case_sensitive() {
         // Method-specific parts after the first ':' stay case-sensitive.
-        let did_upper = AuthorityId::new("did:example:VipUser")
-            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
-        let did_lower = AuthorityId::new("did:example:vipuser")
-            .unwrap_or_else(|e| panic!("did authority should be valid: {e}"));
+        let did_upper =
+            AuthorityId::new("did:example:VipUser").expect("did authority should be valid: {e}");
+        let did_lower =
+            AuthorityId::new("did:example:vipuser").expect("did authority should be valid: {e}");
         assert_ne!(
             did_upper, did_lower,
             "did method-specific parts must not be case-folded"
         );
 
         let chain_upper = AuthorityId::new("chain:ethereum:0xAbCd")
-            .unwrap_or_else(|e| panic!("chain authority should be valid: {e}"));
+            .expect("chain authority should be valid: {e}");
         let chain_lower = AuthorityId::new("chain:ethereum:0xabcd")
-            .unwrap_or_else(|e| panic!("chain authority should be valid: {e}"));
+            .expect("chain authority should be valid: {e}");
         assert_ne!(
             chain_upper, chain_lower,
             "chain method-specific parts must not be case-folded"
@@ -279,9 +284,9 @@ mod tests {
 
         // The https host remains case-insensitive for equality.
         let lower = AuthorityId::new("https://host.example.com")
-            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+            .expect("https authority should be valid: {e}");
         let upper = AuthorityId::new("HTTPS://HOST.EXAMPLE.COM")
-            .unwrap_or_else(|e| panic!("https authority should be valid: {e}"));
+            .expect("https authority should be valid: {e}");
         assert_eq!(lower, upper);
     }
 
@@ -294,10 +299,8 @@ mod tests {
 
     #[test]
     fn authority_id_accepts_scheme_like_values() {
-        let authority = match AuthorityId::new("https://authority.example.com") {
-            Ok(value) => value,
-            Err(error) => panic!("scheme-like authority ID should be valid: {error}"),
-        };
+        let authority = AuthorityId::new("https://authority.example.com")
+            .expect("scheme-like authority ID should be valid");
 
         assert_eq!(authority.as_str(), "https://authority.example.com");
         assert_eq!(authority.scheme(), AuthorityScheme::Https);
@@ -306,18 +309,11 @@ mod tests {
 
     #[test]
     fn authority_id_classifies_known_non_https_schemes() {
-        let did = match AuthorityId::new("did:example:issuer") {
-            Ok(value) => value,
-            Err(error) => panic!("did authority should be valid: {error}"),
-        };
-        let chain = match AuthorityId::new("chain:ethereum:0x1234") {
-            Ok(value) => value,
-            Err(error) => panic!("chain authority should be valid: {error}"),
-        };
-        let custom = match AuthorityId::new("custom-scheme:issuer-123") {
-            Ok(value) => value,
-            Err(error) => panic!("custom authority should be valid: {error}"),
-        };
+        let did = AuthorityId::new("did:example:issuer").expect("did authority should be valid");
+        let chain =
+            AuthorityId::new("chain:ethereum:0x1234").expect("chain authority should be valid");
+        let custom =
+            AuthorityId::new("custom-scheme:issuer-123").expect("custom authority should be valid");
 
         assert_eq!(did.scheme(), AuthorityScheme::Did);
         assert_eq!(chain.scheme(), AuthorityScheme::Chain);
@@ -327,18 +323,12 @@ mod tests {
 
     #[test]
     fn authority_id_classifies_known_schemes_case_insensitively() {
-        let https = match AuthorityId::new("HTTPS://authority.example.com") {
-            Ok(value) => value,
-            Err(error) => panic!("uppercase https authority should be valid: {error}"),
-        };
-        let did = match AuthorityId::new("DiD:example:issuer") {
-            Ok(value) => value,
-            Err(error) => panic!("mixed-case did authority should be valid: {error}"),
-        };
-        let chain = match AuthorityId::new("CHAIN:ethereum:0x1234") {
-            Ok(value) => value,
-            Err(error) => panic!("uppercase chain authority should be valid: {error}"),
-        };
+        let https = AuthorityId::new("HTTPS://authority.example.com")
+            .expect("uppercase https authority should be valid");
+        let did = AuthorityId::new("DiD:example:issuer")
+            .expect("mixed-case did authority should be valid");
+        let chain = AuthorityId::new("CHAIN:ethereum:0x1234")
+            .expect("uppercase chain authority should be valid");
 
         assert_eq!(https.scheme(), AuthorityScheme::Https);
         assert_eq!(did.scheme(), AuthorityScheme::Did);
@@ -350,18 +340,12 @@ mod tests {
 
     #[test]
     fn authority_id_normalizes_case_for_equality() {
-        let lower = match AuthorityId::new("https://audience.example.com") {
-            Ok(value) => value,
-            Err(error) => panic!("lowercase authority should be valid: {error}"),
-        };
-        let upper = match AuthorityId::new("HTTPS://AUDIENCE.EXAMPLE.COM") {
-            Ok(value) => value,
-            Err(error) => panic!("uppercase authority should be valid: {error}"),
-        };
-        let mixed = match AuthorityId::new("Https://Audience.Example.Com") {
-            Ok(value) => value,
-            Err(error) => panic!("mixed-case authority should be valid: {error}"),
-        };
+        let lower = AuthorityId::new("https://audience.example.com")
+            .expect("lowercase authority should be valid");
+        let upper = AuthorityId::new("HTTPS://AUDIENCE.EXAMPLE.COM")
+            .expect("uppercase authority should be valid");
+        let mixed = AuthorityId::new("Https://Audience.Example.Com")
+            .expect("mixed-case authority should be valid");
 
         assert_eq!(lower, upper);
         assert_eq!(lower, mixed);
@@ -371,28 +355,45 @@ mod tests {
 
     #[test]
     fn authority_id_display_format() {
-        let id = AuthorityId::new("https://example.com")
-            .unwrap_or_else(|e| panic!("AuthorityId::new failed: {e}"));
+        let id = AuthorityId::new("https://example.com").expect("AuthorityId::new failed: {e}");
         assert_eq!(format!("{id}"), "https://example.com");
     }
 
     #[test]
     fn authority_id_as_ref_str() {
-        let id = AuthorityId::new("https://example.com")
-            .unwrap_or_else(|e| panic!("AuthorityId::new failed: {e}"));
+        let id = AuthorityId::new("https://example.com").expect("AuthorityId::new failed: {e}");
         assert_eq!(id.as_ref(), "https://example.com");
     }
 
     #[test]
+    fn authority_id_keeps_non_canonical_https_form() {
+        // "https:host" (scheme without "//") keeps its remainder untouched:
+        // only the scheme is lowercased.
+        let id =
+            AuthorityId::new("HTTPS:MyHost.example.com").expect("authority should be valid: {e}");
+        assert_eq!(id.as_str(), "https:MyHost.example.com");
+        assert_eq!(id.scheme(), AuthorityScheme::Https);
+        assert_eq!(id.scheme_name(), "https");
+    }
+
+    #[test]
+    fn authority_id_borrow_str() {
+        use std::borrow::Borrow;
+        let id = AuthorityId::new("https://example.com").expect("authority should be valid: {e}");
+        let borrowed: &str = Borrow::<str>::borrow(&id);
+        assert_eq!(borrowed, "https://example.com");
+        // A generic map keyed by str can look up by borrowed AuthorityId.
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(id.clone(), 7u8);
+        assert_eq!(map.get("https://example.com"), Some(&7));
+    }
+
+    #[test]
     fn ownership_state_keeps_both_authorities() {
-        let origin = match AuthorityId::new("https://origin.example.com") {
-            Ok(value) => value,
-            Err(error) => panic!("origin authority should be valid: {error}"),
-        };
-        let active = match AuthorityId::new("https://active.example.com") {
-            Ok(value) => value,
-            Err(error) => panic!("active authority should be valid: {error}"),
-        };
+        let origin = AuthorityId::new("https://origin.example.com")
+            .expect("origin authority should be valid");
+        let active = AuthorityId::new("https://active.example.com")
+            .expect("active authority should be valid");
         let state = OwnershipAuthorityState::new(origin.clone(), active.clone());
 
         assert_eq!(state.origin_authority(), &origin);

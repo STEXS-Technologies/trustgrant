@@ -1361,4 +1361,37 @@ mod tests {
         let result = validate_signature_encoding(unpadded, "ed25519");
         assert_eq!(result, Ok(()));
     }
+
+    #[test]
+    fn signature_encoding_skips_validation_for_unknown_algorithm() {
+        // Algorithms outside the known set are deferred to the
+        // `SignatureVerifier` port, so the encoding pre-check is a no-op.
+        let result = validate_signature_encoding("not-base64-!!", "rsa");
+        assert_eq!(result, Ok(()));
+
+        let empty_result = validate_signature_encoding("", "rsa");
+        assert_eq!(empty_result, Ok(()));
+    }
+
+    #[test]
+    fn verification_pipeline_rejects_malformed_signature_encoding() {
+        // A document whose signature is not decodable base64 fails the
+        // fail-closed encoding check before reaching the verifier port.
+        let pipeline = VerificationPipeline::new();
+        let result = pipeline.verify_json_str(
+            &valid_json("not-base64-!!"),
+            &FakeSignatureVerifier,
+            metadata(),
+        );
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn verification_pipeline_rejects_wrong_length_signature() {
+        // "YWJj" decodes to 3 bytes — the wrong length for an ed25519 key.
+        let pipeline = VerificationPipeline::new();
+        let result =
+            pipeline.verify_json_str(&valid_json("YWJj"), &FakeSignatureVerifier, metadata());
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
 }

@@ -975,4 +975,44 @@ mod tests {
 
         assert!(output.contains(r"key\\with\nspecial\tchars\r"));
     }
+
+    // ── multi-selector arrays and absent optional time windows ────────
+
+    #[test]
+    fn canonicalization_emits_commas_between_selectors() {
+        // A scope with two selectors forces the element-comma emission inside
+        // `write_selectors_field` so the RFC 8785 form stays byte-identical to
+        // the serde_jcs oracle.
+        let mut raw = parse_document("sig-a");
+        raw.target_scope = RawScope::new(
+            false,
+            Some(vec![
+                RawSelector::values("authority", vec!["https://target.example.com".into()]),
+                RawSelector::values("authority", vec!["https://other.example.com".into()]),
+            ]),
+            None,
+        );
+
+        assert_matches_oracle(&raw);
+    }
+
+    #[test]
+    fn canonicalization_emits_null_for_absent_time_window() {
+        // A `global_constraints` block without a `time` member must
+        // canonicalize to `"time":null` and still match the oracle.
+        let mut raw = parse_document("sig-a");
+        raw.global_constraints = Some(RawGlobalConstraints::new(None));
+
+        assert_matches_oracle(&raw);
+    }
+
+    #[test]
+    fn parse_document_helper_panics_on_unparseable_signature() {
+        // A signature containing a bare quote breaks the surrounding JSON so
+        // `RawTrustGrantDocument::parse_json_str` fails and the helper's
+        // error branch fires. `catch_unwind` keeps the assertion green while
+        // exercising the branch.
+        let outcome = std::panic::catch_unwind(|| parse_document("\""));
+        assert!(outcome.is_err(), "malformed signature should panic");
+    }
 }

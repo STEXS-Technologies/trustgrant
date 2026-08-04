@@ -25,6 +25,11 @@ fn verifying_key() -> VerifyingKey {
     signing_key().verifying_key()
 }
 
+/// Integrity key used to create and rehydrate the persisted record. In a real
+/// deployment this secret is owned by the verifier/storage layer and never
+/// stored in the record.
+const INTEGRITY_KEY: &[u8] = b"rehydrate-cold-path-integrity-key";
+
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
   "version":0,
@@ -109,12 +114,17 @@ fn run() -> Result<u64, RehydrateVerifiedRecordError> {
     };
     let metadata = verification_metadata()?;
     let artifacts = pipeline.verify_raw_document(&raw, &verifier, metadata)?;
-    let record = VerifiedTrustGrantRecord::from(artifacts.verified_grant());
+    let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+        artifacts.verified_grant(),
+        artifacts.canonical_bytes().as_slice(),
+        INTEGRITY_KEY,
+    )?;
 
     let mut rehydrated_count = 0_u64;
 
     for _ in 0..iterations {
-        let verified = black_box(&record).try_to_verified_grant()?;
+        let verified =
+            black_box(&record).try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)?;
         black_box(verified);
         rehydrated_count = rehydrated_count.saturating_add(1);
     }

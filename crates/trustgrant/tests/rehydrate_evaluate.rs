@@ -28,7 +28,7 @@ use trustgrant::{
     RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
     SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantError,
     VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant, VerifiedTrustGrantRecord, canonicalize_trustgrant,
+    VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
 
 // ---------------------------------------------------------------------------
@@ -46,6 +46,11 @@ fn signing_key() -> SigningKey {
 fn verifying_key() -> VerifyingKey {
     signing_key().verifying_key()
 }
+
+/// Integrity key used to create and rehydrate persisted records. In a real
+/// deployment this secret is owned by the verifier/storage layer and never
+/// stored in the record.
+const INTEGRITY_KEY: &[u8] = b"rehydrate-evaluate-integrity-key";
 
 // ---------------------------------------------------------------------------
 // Test JSON fixtures
@@ -252,13 +257,16 @@ fn sign_document(raw: &mut RawTrustGrantDocument) {
 
 /// Verify a fixture document with a real ed25519 signature and return the
 /// verified grant.
-fn verify_grant(json: &str, revocation_status: RevocationStatus) -> VerifiedTrustGrant {
+fn verify_grant(
+    json: &str,
+    revocation_status: RevocationStatus,
+) -> trustgrant::VerificationArtifacts {
     let mut raw = RawTrustGrantDocument::parse_json_str(json)
         .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     sign_document(&mut raw);
 
     let pipeline = VerificationPipeline::new();
-    let artifacts = pipeline
+    pipeline
         .verify_raw_document(
             &raw,
             &RealSignatureVerifier {
@@ -266,8 +274,18 @@ fn verify_grant(json: &str, revocation_status: RevocationStatus) -> VerifiedTrus
             },
             verification_metadata(revocation_status),
         )
-        .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
-    artifacts.verified_grant().clone()
+        .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"))
+}
+
+/// Builds a keyed, rehydratable record from a pipeline's verification
+/// artifacts, protecting the full payload with the integrity key.
+fn make_record(artifacts: &trustgrant::VerificationArtifacts) -> VerifiedTrustGrantRecord {
+    VerifiedTrustGrantRecord::from_with_integrity_key(
+        artifacts.verified_grant(),
+        artifacts.canonical_bytes().as_slice(),
+        INTEGRITY_KEY,
+    )
+    .unwrap_or_else(|error| panic!("record should construct: {error}"))
 }
 
 /// Create a recognize request for the "player-123" principal.
@@ -362,10 +380,10 @@ const AUDIENCE_SCOPE_AND_PRINCIPAL_JSON: &str = r#"{
 #[test]
 fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
     // 1. Verify a grant that has both default_audience_scope and issuer_principal
-    let verified = verify_grant(AUDIENCE_SCOPE_AND_PRINCIPAL_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(AUDIENCE_SCOPE_AND_PRINCIPAL_JSON, RevocationStatus::Active);
 
     // 2. Convert to record → serialize → deserialize (disk simulation)
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
@@ -373,7 +391,7 @@ fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
 
     // 3. Rehydrate
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 4. Verify default_audience_scope survived rehydration
@@ -417,10 +435,10 @@ fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
 #[test]
 fn rehydrated_recognize_grant_allows_matching_request() {
     // 1. Verify
-    let verified = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert to record (in-memory persistence form)
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
 
     // 3. Serialize to JSON and deserialize back (simulates disk persistence)
     let json = serde_json::to_string(&record)
@@ -430,7 +448,7 @@ fn rehydrated_recognize_grant_allows_matching_request() {
 
     // 4. Rehydrate from the persisted record
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 5. Evaluate
@@ -447,16 +465,16 @@ fn rehydrated_recognize_grant_allows_matching_request() {
 #[test]
 fn rehydrated_mint_grant_allows_under_total_limit() {
     // 1. Verify
-    let verified = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 9/10 → should be allowed
@@ -469,16 +487,16 @@ fn rehydrated_mint_grant_allows_under_total_limit() {
 #[test]
 fn rehydrated_mint_grant_denies_at_total_limit() {
     // 1. Verify
-    let verified = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(MINT_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 10/10 → should deny with MintTotalLimitReached
@@ -498,24 +516,24 @@ fn rehydrated_mint_grant_denies_at_total_limit() {
 #[test]
 fn rehydrated_revoked_grant_preserves_deny_reason() {
     // 1. Verify with a revoked grant
-    let verified = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Revoked);
+    let artifacts = verify_grant(RECOGNIZE_TRUSTGRANT_JSON, RevocationStatus::Revoked);
 
     // 2. Evaluate before persistence → should deny for Revoked
     let engine = EvaluationEngine::new();
-    let original_outcome = engine.evaluate(&verified, &recognize_request());
+    let original_outcome = engine.evaluate(artifacts.verified_grant(), &recognize_request());
     assert_eq!(
         original_outcome.decision().deny_reason(),
         Some(EvaluationDenyReason::Revoked)
     );
 
     // 3. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 4. Evaluate after rehydration → same deny reason
@@ -569,16 +587,16 @@ fn custom_operation_request(op_name: &str) -> EvaluationRequest {
 #[test]
 fn rehydrated_custom_operation_grant_allows_custom_op() {
     // 1. Verify the custom operation grant
-    let verified = verify_grant(CUSTOM_OP_TRUSTGRANT_JSON, RevocationStatus::Active);
+    let artifacts = verify_grant(CUSTOM_OP_TRUSTGRANT_JSON, RevocationStatus::Active);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate with the custom operation that the grant allows
@@ -598,16 +616,16 @@ fn rehydrated_custom_operation_grant_allows_custom_op() {
 #[test]
 fn rehydrated_grant_with_block_minting_only_allows_recognize() {
     // 1. Verify with Revoked status (block_minting_only allows verification)
-    let verified = verify_grant(BLOCK_MINTING_ONLY_JSON, RevocationStatus::Revoked);
+    let artifacts = verify_grant(BLOCK_MINTING_ONLY_JSON, RevocationStatus::Revoked);
 
     // 2. Convert → persist → rehydrate
-    let record = VerifiedTrustGrantRecord::from(&verified);
+    let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
     let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
-        .try_to_verified_grant()
+        .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     let engine = EvaluationEngine::new();

@@ -640,4 +640,70 @@ mod tests {
             r#"startsWith("https://")"#
         );
     }
+
+    // ── VerifiedTrustGrant::ownership_authority_state accessor ─────────
+
+    #[test]
+    fn verified_grant_ownership_authority_state_accessor() {
+        use chrono::{TimeZone, Utc};
+        use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+        use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+        use trustgrant_ports::VerificationPosture;
+        use trustgrant_revocation::VerifiedRevocationState;
+
+        use crate::{VerificationMetadata, VerifiedTrustGrant};
+
+        let document = make_document_with_policy(SupersessionPolicy::Coexist);
+        let authority = AuthorityId::new("https://issuer.example.com")
+            .unwrap_or_else(|error| panic!("authority id should be valid: {error}"));
+        let key_record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|error| panic!("key record should be valid: {error}"));
+        let signer_binding = ResolvedSignerBinding::new(
+            authority.clone(),
+            key_record,
+            SignatureProfile::new("jcs+ed25519", "RFC8785")
+                .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
+            None,
+        );
+        let ownership = OwnershipVerificationRecord::new(
+            authority.clone(),
+            authority,
+            Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            OwnershipProofKind::StaticOwner,
+            None,
+        );
+        let metadata = VerificationMetadata::new(
+            Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            VerificationPosture::Online,
+            signer_binding,
+            ownership,
+            VerifiedRevocationState::NonRevocable,
+        );
+
+        let grant = VerifiedTrustGrant::new(document, metadata);
+
+        let state = grant.ownership_authority_state();
+        assert_eq!(
+            state.origin_authority().as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(
+            state.active_owning_authority().as_str(),
+            "https://issuer.example.com"
+        );
+    }
 }

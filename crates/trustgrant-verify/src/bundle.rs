@@ -961,6 +961,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn resolve_ownership_transition_chain_rejects_oversized_chain() {
+        let trustgrant_id: trustgrant_domain::TrustGrantId =
+            "tg_123e4567-e89b-12d3-a456-426614174000"
+                .parse()
+                .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
+        let transition = RawOwnershipTransitionDocument::parse_json_str(
+            r#"{
+              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+              "version":0,
+              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+              "revision":1,
+              "supersedes_transition_id":null,
+              "origin_authority":"https://origin.example.com",
+              "from_authority":"https://origin.example.com",
+              "to_authority":"https://successor.example.com",
+              "canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}},
+              "global_constraints":null,
+              "effective_at":"2026-04-07T12:00:00Z",
+              "predecessor_signature":{"key_id":"origin-key-1","signature":"origin-signature"},
+              "successor_acceptance":{"accepted_at":"2026-04-07T11:30:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+            }"#,
+        )
+        .unwrap_or_else(|error| panic!("transition should parse: {error}"));
+
+        // Bypass the insert-time enforcement to exercise the defensive
+        // resolve-time limit check directly.
+        let bundle = TrustGrantProofBundle {
+            ownership_transition_chains: std::collections::BTreeMap::from([(
+                trustgrant_id,
+                vec![transition; MAX_OWNERSHIP_CHAIN_LENGTH + 1],
+            )]),
+            ..TrustGrantProofBundle::new()
+        };
+
+        let document = parse_test_document();
+        let ctx = test_context();
+        let result = bundle
+            .as_sources()
+            .ownership_source()
+            .resolve_ownership_transition_chain(&document, ctx);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "ownership_transition.chain",
+                max_items: MAX_OWNERSHIP_CHAIN_LENGTH,
+            })
+        );
+    }
+
     // ── Helper functions for trait implementation tests ─────────────
 
     use chrono::{TimeZone, Utc};

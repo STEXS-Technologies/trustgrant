@@ -219,15 +219,20 @@ fn parse_quoted_argument(value: &str) -> Result<String, TrustGrantError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use super::{SelectorExpression, SelectorPredicate};
     use trustgrant_error::TrustGrantError;
 
     #[test]
     fn selector_expression_parses_supported_predicates() {
-        let expression = SelectorExpression::parse(r#"startsWith("vip_")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"startsWith("vip_")"#).expect("expression should parse");
 
         assert_eq!(expression.predicate(), SelectorPredicate::StartsWith);
         assert_eq!(expression.argument(), "vip_");
@@ -238,7 +243,7 @@ mod tests {
     #[test]
     fn selector_expression_supports_quoted_escape_sequences() {
         let expression = SelectorExpression::parse(r#"contains("event\"drop")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+            .expect("expression should parse");
 
         assert!(expression.matches("vip_event\"drop_box"));
     }
@@ -263,64 +268,64 @@ mod tests {
 
     #[test]
     fn equals_predicate_matches_exact_string() {
-        let expression = SelectorExpression::parse(r#"equals("foo")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"equals("foo")"#).expect("expression should parse");
         assert!(expression.matches("foo"));
     }
 
     #[test]
     fn equals_predicate_rejects_different_string() {
-        let expression = SelectorExpression::parse(r#"equals("foo")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"equals("foo")"#).expect("expression should parse");
         assert!(!expression.matches("bar"));
     }
 
     #[test]
     fn starts_with_predicate_matches_prefix() {
-        let expression = SelectorExpression::parse(r#"startsWith("weapon_")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"startsWith("weapon_")"#).expect("expression should parse");
         assert!(expression.matches("weapon_epic"));
     }
 
     #[test]
     fn starts_with_predicate_rejects_non_prefix() {
-        let expression = SelectorExpression::parse(r#"startsWith("weapon_")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"startsWith("weapon_")"#).expect("expression should parse");
         assert!(!expression.matches("armor_epic"));
     }
 
     #[test]
     fn ends_with_predicate_matches_suffix() {
-        let expression = SelectorExpression::parse(r#"endsWith("_epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"endsWith("_epic")"#).expect("expression should parse");
         assert!(expression.matches("weapon_epic"));
     }
 
     #[test]
     fn ends_with_predicate_rejects_non_suffix() {
-        let expression = SelectorExpression::parse(r#"endsWith("_epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"endsWith("_epic")"#).expect("expression should parse");
         assert!(!expression.matches("weapon_rare"));
     }
 
     #[test]
     fn contains_predicate_matches_substring() {
-        let expression = SelectorExpression::parse(r#"contains("epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"contains("epic")"#).expect("expression should parse");
         assert!(expression.matches("weapon_epic"));
     }
 
     #[test]
     fn contains_predicate_rejects_non_substring() {
-        let expression = SelectorExpression::parse(r#"contains("epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"contains("epic")"#).expect("expression should parse");
         assert!(!expression.matches("weapon_rare"));
     }
 
     #[test]
     fn selector_expression_display_format() {
-        let expression = SelectorExpression::parse(r#"equals("foo")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"equals("foo")"#).expect("expression should parse");
         assert_eq!(format!("{expression}"), r#"equals("foo")"#);
     }
 
@@ -328,8 +333,8 @@ mod tests {
     fn selector_expression_display_escapes_special_chars() {
         // Backslash and quote escapes remain valid and round-trip through
         // Display.
-        let expression = SelectorExpression::parse(r#"contains("a\\b\"c")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"contains("a\\b\"c")"#).expect("expression should parse");
         assert_eq!(format!("{expression}"), r#"contains("a\\b\"c")"#);
     }
 
@@ -337,15 +342,15 @@ mod tests {
 
     #[test]
     fn selector_expression_display_ends_with_predicate() {
-        let expression = SelectorExpression::parse(r#"endsWith("_epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"endsWith("_epic")"#).expect("expression should parse");
         assert_eq!(format!("{expression}"), r#"endsWith("_epic")"#);
     }
 
     #[test]
     fn selector_expression_display_contains_predicate() {
-        let expression = SelectorExpression::parse(r#"contains("epic")"#)
-            .unwrap_or_else(|error| panic!("expression should parse: {error}"));
+        let expression =
+            SelectorExpression::parse(r#"contains("epic")"#).expect("expression should parse");
         assert_eq!(format!("{expression}"), r#"contains("epic")"#);
     }
 
@@ -437,6 +442,22 @@ mod tests {
                 SelectorExpression::parse(expression),
                 Err(TrustGrantError::InvalidSelectorExpressionSyntax),
                 "escaped control character should be rejected: {expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_expression_display_escapes_control_characters_in_argument() {
+        // Parsing rejects control characters, but the display formatter still
+        // escapes them for arguments produced programmatically (e.g. via
+        // `with_argument` during authority-kind normalization).
+        for (control, escaped) in [('\n', r#"\n"#), ('\r', r#"\r"#), ('\t', r#"\t"#)] {
+            let expression = SelectorExpression::parse(r#"contains("x")"#)
+                .expect("expression should parse")
+                .with_argument(format!("a{control}b"));
+            assert_eq!(
+                format!("{expression}"),
+                format!("contains(\"a{escaped}b\")")
             );
         }
     }

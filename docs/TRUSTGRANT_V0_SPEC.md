@@ -176,12 +176,34 @@ case-insensitively. Other selector kinds continue to be exact-case tokens. This 
 deliberate design choice to prevent common casing mistakes in the built-in kinds while
 keeping the open kind space case-sensitive by default.
 
+The evaluator also registers the `authority_id` alias for the request authority
+context. A document selector may use that alias in any casing (`authority_id`,
+`AUTHORITY_ID`, `Authority_Id`): it is recognized case-insensitively, exactly like
+the built-in kinds, and canonicalized to the built-in `authority` kind so it matches
+the request authority context through the same O(1) lookup index. The alias is NOT a
+new built-in kind; it is a request-side convenience alias for `authority`.
+
 For `authority`-kind selectors (and the `authority_id` alias), every selector
 value MUST be a valid authority identifier. Values are case-normalized through
 the same authority normalization applied to `authority_id`/`issuer_authority`
 (scheme and, for http(s), host lowercased), and reject strings that are not
 authority identifiers. Expression arguments on `authority`-kind selectors are
-normalized the same way.
+normalized so they match the authority-normalized request value:
+
+- Arguments that are a complete authority identifier are normalized through the
+  same authority normalization (scheme and, for http(s), host lowercased).
+- URL-prefix-shaped pattern arguments (containing `://`, e.g.
+  `startsWith("HTTPS://")` or `contains("HTTPS://EVIL.EXAMPLE.COM/ADMIN")`) have
+  their scheme and — for http(s) — host lowercased; the remainder (path, query,
+  fragment) keeps its case.
+- Scheme-less pattern arguments (e.g. `contains("EVIL")`) are case-folded
+  entirely, so a deny written against an uppercase host literal still fires on
+  the host-lowercased request value.
+
+Every selector value MUST be bounded: a `values[]` entry and the parsed argument
+of a selector expression are each limited to 256 bytes
+(`MAX_SELECTOR_VALUE_BYTES`), so an authority value cannot exceed the general
+selector-value limit by being embedded as an expression argument.
 
 ### 2.3 TrustGrant
 

@@ -460,21 +460,31 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    // Variant 6: C3 verified-selector gate — a request carrying an intent id
-    // (the mutation path) WITHOUT verified selectors must be denied with
-    // UnverifiedSelectors, never panic. With verify_selectors() the same
-    // request evaluates normally.
+    // Variant 6: F5 read-only boundary — the public `evaluate` path is
+    // read-only and denies ANY intent-carrying (mutation-shaped) request with
+    // MutationRequiresExecutor, whether or not its selectors are verified.
+    // Selector-verification gating (UnverifiedSelectors) lives behind the
+    // executor boundary (authorize_mutation / authorize_and_execute), which is
+    // exercised by fuzz_mutation_request; it is never observable through
+    // public `evaluate`.
     if let Some(request) = build_recognize_request(&raw_for_metadata, evaluated_at) {
         let intent_id = IntentId::generate();
         let unverified = request.clone().with_intent_id(intent_id.clone());
         let outcome = EvaluationEngine::new().evaluate(&grant, &unverified);
         assert_eq!(
             outcome.decision().deny_reason(),
-            Some(EvaluationDenyReason::UnverifiedSelectors),
-            "an intent-carrying request with unverified selectors must be denied by the C3 gate"
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "an intent-carrying request must be denied by the F5 executor gate regardless of \
+             selector verification"
         );
 
         let verified = request.with_intent_id(intent_id).verify_selectors();
-        evaluate_and_check(&grant, &verified);
+        let outcome = EvaluationEngine::new().evaluate(&grant, &verified);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "even a selector-verified intent-carrying request must not pass the read-only \
+             evaluate path"
+        );
     }
 });

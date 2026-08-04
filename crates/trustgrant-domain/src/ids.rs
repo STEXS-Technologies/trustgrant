@@ -92,7 +92,12 @@ prefixed_uuid_newtype!(
     TransitionSeriesId, "tgts");
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::str::FromStr;
 
@@ -104,10 +109,8 @@ mod tests {
     #[test]
     fn trustgrant_id_roundtrips_with_prefix() {
         let id = TrustGrantId::generate();
-        let reparsed = match TrustGrantId::from_str(&id.to_string()) {
-            Ok(value) => value,
-            Err(error) => panic!("generated TrustGrant ID should roundtrip: {error}"),
-        };
+        let reparsed = TrustGrantId::from_str(&id.to_string())
+            .expect("generated TrustGrant ID should roundtrip");
 
         assert_eq!(reparsed, id);
     }
@@ -202,7 +205,7 @@ mod tests {
             id.is_ok(),
             "uppercase UUID should be accepted in a prefixed TrustGrantId"
         );
-        let id = id.unwrap_or_else(|e| panic!("ID should be Ok: {e}"));
+        let id = id.expect("ID should be Ok: {e}");
         assert!(
             id.to_string()
                 .contains("123e4567-e89b-12d3-a456-426614174000"),

@@ -273,7 +273,11 @@ impl OwnershipTransitionParties {
 /// A complete, validated ownership transition record.
 ///
 /// Combines lineage, parties, resource scope, optional time window, and
-/// effective-at timestamp into one self-contained transition proof.
+/// effective-at timestamp into one self-contained transition proof. Carries
+/// the successor's `accepted_at` timestamp so chain verification can enforce
+/// the ordering invariant `accepted_at <= effective_at` (a transition cannot
+/// take effect before the successor accepted it) on every record path,
+/// including records constructed directly without a wire document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnershipTransitionRecord {
     lineage: OwnershipTransitionLineage,
@@ -281,10 +285,16 @@ pub struct OwnershipTransitionRecord {
     resource_scope: BTreeMap<ResourceTypeName, OwnershipResourceScope>,
     time_window: Option<OwnershipTimeWindow>,
     effective_at: DateTime<Utc>,
+    accepted_at: DateTime<Utc>,
 }
 
 impl OwnershipTransitionRecord {
     /// Creates one validated ownership transition record.
+    ///
+    /// Records built without an explicit successor acceptance timestamp are
+    /// treated as having been accepted the moment they take effect
+    /// (`accepted_at == effective_at`), which trivially satisfies the
+    /// `accepted_at <= effective_at` ordering invariant.
     ///
     /// # Errors
     ///
@@ -296,6 +306,37 @@ impl OwnershipTransitionRecord {
         resource_scope: BTreeMap<ResourceTypeName, OwnershipResourceScope>,
         time_window: Option<OwnershipTimeWindow>,
         effective_at: DateTime<Utc>,
+    ) -> Result<Self, TrustGrantError> {
+        Self::with_accepted_at(
+            lineage,
+            parties,
+            resource_scope,
+            time_window,
+            effective_at,
+            effective_at,
+        )
+    }
+
+    /// Creates one ownership transition record carrying the successor's
+    /// explicit acceptance timestamp.
+    ///
+    /// The `accepted_at <= effective_at` ordering invariant is enforced when
+    /// the record is consumed by the ownership chain verifier
+    /// (`OwnershipChainVerifier::verify_document_ownership`); this constructor
+    /// stores the timestamp so the check can run on directly-constructed
+    /// records too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError`] when participant, scope, or time-window
+    /// invariants are violated.
+    pub fn with_accepted_at(
+        lineage: OwnershipTransitionLineage,
+        parties: OwnershipTransitionParties,
+        resource_scope: BTreeMap<ResourceTypeName, OwnershipResourceScope>,
+        time_window: Option<OwnershipTimeWindow>,
+        effective_at: DateTime<Utc>,
+        accepted_at: DateTime<Utc>,
     ) -> Result<Self, TrustGrantError> {
         if resource_scope.is_empty() {
             return Err(TrustGrantError::InvalidOwnershipTransitionScope);
@@ -313,6 +354,7 @@ impl OwnershipTransitionRecord {
             resource_scope,
             time_window,
             effective_at,
+            accepted_at,
         })
     }
 
@@ -361,6 +403,13 @@ impl OwnershipTransitionRecord {
     #[must_use]
     pub const fn effective_at(&self) -> DateTime<Utc> {
         self.effective_at
+    }
+
+    /// Accepted_at records when the successor accepted the transition; the
+    /// chain verifier enforces `accepted_at <= effective_at`.
+    #[must_use]
+    pub const fn accepted_at(&self) -> DateTime<Utc> {
+        self.accepted_at
     }
 }
 
@@ -452,7 +501,12 @@ fn normalize_non_empty<'value>(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -468,8 +522,8 @@ mod tests {
 
     #[test]
     fn ownership_transition_record_rejects_same_from_and_to_authority() {
-        let authority = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("authority should be valid: {error}"));
+        let authority =
+            AuthorityId::new("https://issuer.example.com").expect("authority should be valid");
         let result =
             OwnershipTransitionParties::new(authority.clone(), authority.clone(), authority);
 
@@ -481,12 +535,11 @@ mod tests {
         let result = OwnershipTransitionLineage::new(
             "tgt_123e4567-e89b-12d3-a456-426614174000"
                 .parse::<TransitionId>()
-                .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                .expect("transition id should parse"),
             "tgts_123e4567-e89b-12d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
-                .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-            GrantRevision::new(2)
-                .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                .expect("transition series id should parse"),
+            GrantRevision::new(2).expect("revision should be valid"),
             None,
         );
 
@@ -505,14 +558,14 @@ mod tests {
                 authority("https://from.example.com"),
                 authority("https://to.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             resource_scope(),
             Some(
                 OwnershipTimeWindow::new(
                     fixed_timestamp(2026, 4, 7, 12, 0, 0),
                     fixed_timestamp(2026, 4, 8, 12, 0, 0),
                 )
-                .unwrap_or_else(|error| panic!("time window should be valid: {error}")),
+                .expect("time window should be valid"),
             ),
             fixed_timestamp(2026, 4, 9, 12, 0, 0),
         );
@@ -524,7 +577,7 @@ mod tests {
     fn ownership_verification_record_keeps_transition_tip() {
         let transition_tip = "tgt_123e4567-e89b-12d3-a456-426614174000"
             .parse::<TransitionId>()
-            .unwrap_or_else(|error| panic!("transition id should parse: {error}"));
+            .expect("transition id should parse");
         let record = OwnershipVerificationRecord::new(
             authority("https://origin.example.com"),
             authority("https://to.example.com"),
@@ -539,6 +592,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ownership_transition_record_defaults_accepted_at_to_effective_at() {
+        // Records constructed without an explicit acceptance timestamp default
+        // `accepted_at == effective_at`, which trivially satisfies the
+        // `accepted_at <= effective_at` ordering invariant.
+        let record = OwnershipTransitionRecord::new(
+            transition_lineage(),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://from.example.com"),
+                authority("https://to.example.com"),
+            )
+            .expect("parties should be valid"),
+            resource_scope(),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        )
+        .expect("record should be valid");
+
+        assert_eq!(record.effective_at(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
+        assert_eq!(record.accepted_at(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
+    }
+
+    #[test]
+    fn ownership_transition_record_carries_explicit_accepted_at() {
+        // The `with_accepted_at` constructor stores the successor's acceptance
+        // timestamp so the chain verifier can enforce the ordering invariant
+        // on directly-constructed records.
+        let record = OwnershipTransitionRecord::with_accepted_at(
+            transition_lineage(),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://from.example.com"),
+                authority("https://to.example.com"),
+            )
+            .expect("parties should be valid"),
+            resource_scope(),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 7, 11, 0, 0),
+        )
+        .expect("record should be valid");
+
+        assert_eq!(record.effective_at(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
+        assert_eq!(record.accepted_at(), fixed_timestamp(2026, 4, 7, 11, 0, 0));
+    }
+
     // ── Line 33: revision 1 with supersedes ─────────────────────────────
 
     #[test]
@@ -546,16 +646,15 @@ mod tests {
         let result = OwnershipTransitionLineage::new(
             "tgt_123e4567-e89b-12d3-a456-426614174000"
                 .parse::<TransitionId>()
-                .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                .expect("transition id should parse"),
             "tgts_123e4567-e89b-12d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
-                .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-            GrantRevision::new(1)
-                .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                .expect("transition series id should parse"),
+            GrantRevision::new(1).expect("revision should be valid"),
             Some(
                 "tgt_aabbccdd-e89b-12d3-a456-426614174002"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
             ),
         );
 
@@ -571,14 +670,13 @@ mod tests {
     fn ownership_transition_lineage_rejects_self_supersession() {
         let transition_id = "tgt_123e4567-e89b-12d3-a456-426614174000"
             .parse::<TransitionId>()
-            .unwrap_or_else(|error| panic!("transition id should parse: {error}"));
+            .expect("transition id should parse");
         let result = OwnershipTransitionLineage::new(
             transition_id,
             "tgts_123e4567-e89b-12d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
-                .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-            GrantRevision::new(2)
-                .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                .expect("transition series id should parse"),
+            GrantRevision::new(2).expect("revision should be valid"),
             Some(transition_id),
         );
 
@@ -623,7 +721,7 @@ mod tests {
     #[test]
     fn ownership_resource_scope_rejects_duplicate_selectors() {
         let selector = OwnershipSelector::new("id", vec!["item_1".to_owned()])
-            .unwrap_or_else(|error| panic!("selector should be valid: {error}"));
+            .expect("selector should be valid");
         let result = OwnershipResourceScope::new(vec![selector.clone(), selector]);
         assert_eq!(result, Err(TrustGrantError::DuplicateSelector));
     }
@@ -647,7 +745,7 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("time window should be valid: {error}"));
+        .expect("time window should be valid");
         assert_eq!(window.not_before(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
         assert_eq!(window.not_after(), fixed_timestamp(2026, 4, 8, 12, 0, 0));
     }
@@ -663,7 +761,7 @@ mod tests {
                 authority("https://from.example.com"),
                 authority("https://to.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::new(),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
@@ -683,7 +781,7 @@ mod tests {
             authority("https://from.example.com"),
             authority("https://to.example.com"),
         )
-        .unwrap_or_else(|error| panic!("parties should be valid: {error}"));
+        .expect("parties should be valid");
         let record = OwnershipTransitionRecord::new(
             transition_lineage(),
             parties,
@@ -691,7 +789,7 @@ mod tests {
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("record should be valid: {error}"));
+        .expect("record should be valid");
         assert_eq!(
             record.parties().origin_authority().as_str(),
             "https://origin.example.com"
@@ -720,34 +818,32 @@ mod tests {
     }
 
     fn authority(value: &str) -> AuthorityId {
-        AuthorityId::new(value).unwrap_or_else(|error| panic!("authority should be valid: {error}"))
+        AuthorityId::new(value).expect("authority should be valid")
     }
 
     fn transition_lineage() -> OwnershipTransitionLineage {
         OwnershipTransitionLineage::new(
             "tgt_123e4567-e89b-12d3-a456-426614174000"
                 .parse::<TransitionId>()
-                .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                .expect("transition id should parse"),
             "tgts_123e4567-e89b-12d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
-                .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-            GrantRevision::new(1)
-                .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                .expect("transition series id should parse"),
+            GrantRevision::new(1).expect("revision should be valid"),
             None,
         )
-        .unwrap_or_else(|error| panic!("transition lineage should be valid: {error}"))
+        .expect("transition lineage should be valid")
     }
 
     fn resource_scope() -> BTreeMap<ResourceTypeName, OwnershipResourceScope> {
         let mut scope = BTreeMap::new();
         scope.insert(
-            ResourceTypeName::new("item")
-                .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+            ResourceTypeName::new("item").expect("resource type should be valid"),
             OwnershipResourceScope::new(vec![
                 OwnershipSelector::new("id", vec!["canonical_item_1".to_owned()])
-                    .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                    .expect("selector should be valid"),
             ])
-            .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+            .expect("resource scope should be valid"),
         );
         scope
     }
@@ -763,5 +859,44 @@ mod tests {
         Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
             .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+    }
+
+    #[test]
+    fn ownership_accessors_expose_constructed_state() {
+        let selector = OwnershipSelector::new("id", vec!["item_1".to_owned()])
+            .expect("selector should be valid");
+        assert_eq!(selector.kind().as_str(), "id");
+        assert_eq!(selector.values(), &["item_1"]);
+
+        let scope = OwnershipResourceScope::new(vec![selector]).expect("scope should be valid");
+        assert_eq!(scope.selectors().len(), 1);
+        assert_eq!(
+            scope
+                .selectors()
+                .first()
+                .expect("scope should have a selector")
+                .kind()
+                .as_str(),
+            "id"
+        );
+
+        let checked = fixed_timestamp(2026, 4, 7, 12, 0, 0);
+        let record = OwnershipVerificationRecord::new(
+            authority("https://origin.example.com"),
+            authority("https://owner.example.com"),
+            checked,
+            OwnershipProofKind::StaticOwner,
+            None,
+        );
+        assert_eq!(
+            record.origin_authority().as_str(),
+            "https://origin.example.com"
+        );
+        assert_eq!(
+            record.active_owning_authority().as_str(),
+            "https://owner.example.com"
+        );
+        assert_eq!(record.checked_at(), checked);
+        assert_eq!(record.proof_kind(), OwnershipProofKind::StaticOwner);
     }
 }

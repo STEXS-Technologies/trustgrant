@@ -629,9 +629,19 @@ impl EvaluationRequest {
 
     /// Sets runtime mint counters for evaluation.
     ///
-    /// Should only be called by the [`AtomicInventoryExecutor`] which owns
-    /// the authoritative counters. External callers must use
-    /// [`super::execution::AtomicInventoryExecutor::authorize_and_execute`] instead.
+    /// TEST-ONLY. This method exists so evaluation unit tests can observe
+    /// mint-constraint decisions without an executor. The counters it installs
+    /// are caller-asserted: they have NO trusted provenance, so they must
+    /// NEVER be used to authorize a mutation.
+    ///
+    /// In particular, the public mutation boundary
+    /// [`EvaluationEngine::authorize_mutation`](crate::EvaluationEngine::authorize_mutation)
+    /// rejects any mint request that carries a caller-supplied mint context
+    /// ([`crate::MutationAuthorizationError::UntrustedMintContext`]), and the
+    /// reference executor always OVERRIDES these counters with its own
+    /// authoritative state. Only the executor's internal
+    /// `with_runtime_mint_context` (crate-private) installs counters with
+    /// trusted provenance.
     #[doc(hidden)]
     #[must_use]
     pub const fn with_mint_context_for_testing(mut self, mint_context: MintContext) -> Self {
@@ -837,13 +847,18 @@ fn normalize_context_value(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use chrono::{TimeZone, Utc};
 
     use super::{
-        EvaluationRequest, IntentId, RequestedCapability, RequestedOperation, ResourceBinding,
-        ResourceContext, ResourceRef, SelectorContext,
+        EvaluationRequest, IntentId, MintContext, RequestedCapability, RequestedOperation,
+        ResourceBinding, ResourceContext, ResourceRef, SelectorContext,
     };
     use trustgrant_domain::AuthorityId;
     use trustgrant_error::TrustGrantError;
@@ -858,7 +873,7 @@ mod tests {
         for index in 0..MAX_REQUEST_SELECTOR_KINDS {
             context
                 .insert(format!("kind_{index}"), "value")
-                .unwrap_or_else(|error| panic!("selector kind should fit: {error}"));
+                .expect("selector kind should fit");
         }
 
         let result = context.insert("kind_overflow", "value");
@@ -879,7 +894,7 @@ mod tests {
         for index in 0..MAX_REQUEST_VALUES_PER_KIND {
             context
                 .insert("namespace", format!("value_{index}"))
-                .unwrap_or_else(|error| panic!("selector value should fit: {error}"));
+                .expect("selector value should fit");
         }
 
         let result = context.insert("namespace", "value_overflow");
@@ -912,21 +927,20 @@ mod tests {
 
     #[test]
     fn evaluation_request_populates_both_authority_selector_aliases() {
-        let resource = ResourceContext::new("item")
-            .unwrap_or_else(|error| panic!("resource context should be valid: {error}"));
+        let resource = ResourceContext::new("item").expect("resource context should be valid");
         let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin authority should be valid: {error}"));
+            .expect("origin authority should be valid");
         let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
             AuthorityId::new("https://target.example.com")
-                .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
+                .expect("target authority should be valid"),
             AuthorityId::new("https://audience.example.com")
-                .unwrap_or_else(|error| panic!("audience authority should be valid: {error}")),
+                .expect("audience authority should be valid"),
             resource,
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"));
+        .expect("evaluation request should be valid");
 
         assert_eq!(
             request
@@ -968,27 +982,26 @@ mod tests {
         assert!(context.is_empty());
         context
             .insert("test_kind", "test_value")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         assert!(!context.is_empty());
     }
 
     #[test]
     fn evaluation_request_insert_target_selector() {
-        let resource = ResourceContext::new("item")
-            .unwrap_or_else(|error| panic!("resource context should be valid: {error}"));
+        let resource = ResourceContext::new("item").expect("resource context should be valid");
         let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin authority should be valid: {error}"));
+            .expect("origin authority should be valid");
         let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
             AuthorityId::new("https://target.example.com")
-                .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
+                .expect("target authority should be valid"),
             AuthorityId::new("https://audience.example.com")
-                .unwrap_or_else(|error| panic!("audience authority should be valid: {error}")),
+                .expect("audience authority should be valid"),
             resource,
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"));
+        .expect("evaluation request should be valid");
 
         assert!(
             request
@@ -1010,15 +1023,15 @@ mod tests {
         let mut context = SelectorContext::new();
         context
             .insert("namespace", "value1")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         // Same kind → hits the find() dedup path (line 64).
         context
             .insert("namespace", "value2")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
 
         let values = context
             .values_for_kind_str("namespace")
-            .unwrap_or_else(|| panic!("values should be present for kind"));
+            .expect("values should be present for kind");
         assert_eq!(values.len(), 2);
         assert!(values.contains(&"value1".to_owned()));
         assert!(values.contains(&"value2".to_owned()));
@@ -1040,15 +1053,15 @@ mod tests {
         let mut lower = SelectorContext::new();
         lower
             .insert("actor", "alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         let mut mixed = SelectorContext::new();
         mixed
             .insert("Actor", "alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         let mut upper = SelectorContext::new();
         upper
             .insert("ACTOR", "alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
 
         assert_eq!(
             lower.stable_key(),
@@ -1067,17 +1080,17 @@ mod tests {
         let mut first = SelectorContext::new();
         first
             .insert("actor", "Alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         first
             .insert("team", "Alpha")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         let mut second = SelectorContext::new();
         second
             .insert("team", "Alpha")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         second
             .insert("actor", "Alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
 
         // Insertion ordering must not affect the key.
         assert_eq!(first.stable_key(), second.stable_key());
@@ -1086,7 +1099,7 @@ mod tests {
         let mut other_case_value = SelectorContext::new();
         other_case_value
             .insert("actor", "alice")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         assert_ne!(
             first.stable_key(),
             other_case_value.stable_key(),
@@ -1097,7 +1110,7 @@ mod tests {
         let mut other_case_kind = SelectorContext::new();
         other_case_kind
             .insert("Team", "Alpha")
-            .unwrap_or_else(|e| panic!("insert should succeed: {e}"));
+            .expect("insert should succeed");
         assert_ne!(
             first.stable_key(),
             other_case_kind.stable_key(),
@@ -1106,22 +1119,67 @@ mod tests {
     }
 
     #[test]
+    fn stable_key_canonicalizes_authority_and_namespace_kinds() {
+        // Exercises the canonical_stable_kind arms for the Authority (index 0)
+        // and Namespace (index 1) built-in classifications: case variants of
+        // these kinds must collapse to the canonical spelling.
+        let mut lower = SelectorContext::new();
+        lower
+            .insert("authority", "https://target.example.com")
+            .expect("insert should succeed");
+        lower
+            .insert("namespace", "weapons")
+            .expect("insert should succeed");
+
+        let mut mixed = SelectorContext::new();
+        mixed
+            .insert("AUTHORITY", "https://target.example.com")
+            .expect("insert should succeed");
+        mixed
+            .insert("NameSpace", "weapons")
+            .expect("insert should succeed");
+
+        assert_eq!(
+            lower.stable_key(),
+            mixed.stable_key(),
+            "authority/AUTHORITY and namespace/NameSpace must collapse to one key"
+        );
+    }
+
+    #[test]
+    fn mint_context_with_quantity_zero_is_rejected() {
+        let context = MintContext::new(5, 2);
+
+        assert_eq!(
+            context.with_quantity(0),
+            Err(TrustGrantError::InvalidMintQuantity),
+            "a zero mint quantity must be rejected"
+        );
+
+        let with_quantity = context
+            .with_quantity(3)
+            .expect("valid quantity should be accepted");
+        assert_eq!(with_quantity.requested_quantity(), 3);
+        assert_eq!(with_quantity.current_total_mints(), 5);
+        assert_eq!(with_quantity.current_mints_for_audience(), 2);
+    }
+
+    #[test]
     fn evaluation_request_insert_audience_selector() {
-        let resource = ResourceContext::new("item")
-            .unwrap_or_else(|error| panic!("resource context should be valid: {error}"));
+        let resource = ResourceContext::new("item").expect("resource context should be valid");
         let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin authority should be valid: {error}"));
+            .expect("origin authority should be valid");
         let mut request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
             AuthorityId::new("https://target.example.com")
-                .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
+                .expect("target authority should be valid"),
             AuthorityId::new("https://audience.example.com")
-                .unwrap_or_else(|error| panic!("audience authority should be valid: {error}")),
+                .expect("audience authority should be valid"),
             resource,
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"));
+        .expect("evaluation request should be valid");
 
         assert!(
             request
@@ -1140,25 +1198,21 @@ mod tests {
 
     #[test]
     fn intent_id_round_trips_through_request() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
-        let resource = ResourceContext::new("item")
-            .unwrap_or_else(|error| panic!("resource context should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
+        let resource = ResourceContext::new("item").expect("resource context should be valid");
         let request = EvaluationRequest::new(
             RequestedOperation::Capability(RequestedCapability::Recognize),
             ResourceBinding::Existing(ResourceRef::new(origin, "rsc-1".to_owned())),
             AuthorityId::new("https://target.example.com")
-                .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
+                .expect("target authority should be valid"),
             AuthorityId::new("https://audience.example.com")
-                .unwrap_or_else(|error| panic!("audience authority should be valid: {error}")),
+                .expect("audience authority should be valid"),
             resource,
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"))
-        .with_intent_id(
-            IntentId::new("txn-001")
-                .unwrap_or_else(|error| panic!("intent_id should be valid: {error}")),
-        );
+        .expect("evaluation request should be valid")
+        .with_intent_id(IntentId::new("txn-001").expect("intent_id should be valid"));
 
         assert_eq!(request.intent_id().map(IntentId::as_str), Some("txn-001"));
     }
@@ -1171,8 +1225,8 @@ mod tests {
 
     #[test]
     fn resource_ref_expected_version_round_trips() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
         let ref_ = ResourceRef::new(origin.clone(), "rsc-1".to_owned()).with_expected_version(7);
 
         assert_eq!(ref_.expected_version(), Some(7));
@@ -1182,8 +1236,8 @@ mod tests {
 
     #[test]
     fn resource_ref_expected_version_defaults_to_none() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
         let ref_ = ResourceRef::new(origin, "rsc-1".to_owned());
 
         assert_eq!(ref_.expected_version(), None);
@@ -1191,10 +1245,10 @@ mod tests {
 
     #[test]
     fn resource_ref_new_typed_with_expected_version() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
         let ref_ = ResourceRef::new_typed(origin, "item", "rsc-1")
-            .unwrap_or_else(|error| panic!("resource ref should be valid: {error}"))
+            .expect("resource ref should be valid")
             .with_expected_version(3);
 
         assert_eq!(ref_.expected_version(), Some(3));
@@ -1203,8 +1257,8 @@ mod tests {
 
     #[test]
     fn resource_ref_new_typed_rejects_empty_resource_type() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
         let result = ResourceRef::new_typed(origin, "", "rsc-1");
 
         assert_eq!(
@@ -1215,8 +1269,8 @@ mod tests {
 
     #[test]
     fn resource_ref_new_typed_rejects_empty_resource_id() {
-        let origin = AuthorityId::new("https://issuer.example.com")
-            .unwrap_or_else(|error| panic!("origin should be valid: {error}"));
+        let origin =
+            AuthorityId::new("https://issuer.example.com").expect("origin should be valid");
         let result = ResourceRef::new_typed(origin, "item", "");
 
         assert_eq!(
@@ -1229,8 +1283,7 @@ mod tests {
 
     #[test]
     fn intent_id_as_ref_str() {
-        let id = IntentId::new("txn-001")
-            .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
+        let id = IntentId::new("txn-001").expect("intent id should be valid");
 
         let s: &str = id.as_ref();
         assert_eq!(s, "txn-001");
@@ -1238,8 +1291,7 @@ mod tests {
 
     #[test]
     fn intent_id_as_str() {
-        let id = IntentId::new("test-intent-42")
-            .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
+        let id = IntentId::new("test-intent-42").expect("intent id should be valid");
 
         assert_eq!(id.as_str(), "test-intent-42");
     }
@@ -1260,8 +1312,7 @@ mod tests {
 
     #[test]
     fn intent_id_trims_whitespace() {
-        let id = IntentId::new("  txn-001  ")
-            .unwrap_or_else(|error| panic!("intent id should be valid: {error}"));
+        let id = IntentId::new("  txn-001  ").expect("intent id should be valid");
 
         assert_eq!(id.as_str(), "txn-001");
     }
@@ -1276,6 +1327,6 @@ mod tests {
     ) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
-            .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+            .expect("fixed timestamp should be valid")
     }
 }

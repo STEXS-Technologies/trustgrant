@@ -525,7 +525,12 @@ impl From<RawDelegatedKeyRecord> for RawKeyRecordLike {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use chrono::{TimeZone, Utc};
 
@@ -539,11 +544,13 @@ mod tests {
     use trustgrant_document::{ValidatedPrincipal, raw::RawPrincipal};
     use trustgrant_domain::{AuthorityId, KeyId};
     use trustgrant_error::TrustGrantError;
-    use trustgrant_error::limits::MAX_DISCOVERY_KEYS;
+    use trustgrant_error::limits::{
+        MAX_DELEGATED_PRINCIPAL_JSON_BYTES, MAX_DISCOVERY_KEYS, MAX_REVOCATION_ENDPOINTS,
+    };
 
     #[test]
     fn discovery_document_parses_and_resolves_root_signer() {
-        let document = match parse_authority_discovery_document(
+        let document = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "keys":[
@@ -566,28 +573,25 @@ mod tests {
               },
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("discovery document should parse: {error}"),
-        };
+        )
+        .expect("discovery document should parse");
 
         assert_eq!(document.keys().len(), 1);
         assert!(document.revocation_policy().is_some());
 
-        let signer = match document.resolve_root_signer_binding(
-            &authority("https://issuer.example.com"),
-            &key_id("root-key-1"),
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("root signer binding should resolve: {error}"),
-        };
+        let signer = document
+            .resolve_root_signer_binding(
+                &authority("https://issuer.example.com"),
+                &key_id("root-key-1"),
+            )
+            .expect("root signer binding should resolve");
 
         assert_eq!(signer.key_record().key_id().as_str(), "root-key-1");
     }
 
     #[test]
     fn delegated_principal_document_rejects_principal_mismatch() {
-        let document = match parse_delegated_principal_key_document(
+        let document = parse_delegated_principal_key_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"project","id":"alpha"},
@@ -602,10 +606,8 @@ mod tests {
                 }
               ]
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("delegated principal document should parse: {error}"),
-        };
+        )
+        .expect("delegated principal document should parse");
 
         let result = document.resolve_signer_binding(
             &authority("https://issuer.example.com"),
@@ -619,7 +621,7 @@ mod tests {
 
     #[test]
     fn delegated_principal_document_resolves_matching_principal() {
-        let document = match parse_delegated_principal_key_document(
+        let document = parse_delegated_principal_key_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"project","id":"alpha"},
@@ -634,20 +636,17 @@ mod tests {
                 }
               ]
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("delegated principal document should parse: {error}"),
-        };
+        )
+        .expect("delegated principal document should parse");
 
-        let signer = match document.resolve_signer_binding(
-            &authority("https://issuer.example.com"),
-            &validated_principal("project", "alpha"),
-            &key_id("project-key-1"),
-            &signature_profile(),
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("delegated signer binding should resolve: {error}"),
-        };
+        let signer = document
+            .resolve_signer_binding(
+                &authority("https://issuer.example.com"),
+                &validated_principal("project", "alpha"),
+                &key_id("project-key-1"),
+                &signature_profile(),
+            )
+            .expect("delegated signer binding should resolve");
 
         assert_eq!(
             signer
@@ -757,8 +756,8 @@ mod tests {
     #[test]
     fn revocation_policy_constructs_with_valid_data_and_accessors_return_expected_values() {
         let endpoint = CompactString::from("https://issuer.example.com/trustgrant/revoke");
-        let policy = DiscoveryRevocationPolicy::new(endpoint.clone(), 120, 900)
-            .unwrap_or_else(|e| panic!("valid policy: {e}"));
+        let policy =
+            DiscoveryRevocationPolicy::new(endpoint.clone(), 120, 900).expect("valid policy");
 
         assert_eq!(policy.status_endpoint(), endpoint.as_str());
         assert_eq!(policy.non_revoked_ttl_seconds(), 120);
@@ -797,7 +796,7 @@ mod tests {
         // When all keys in a delegated principal document have revoked=true,
         // the keys are filtered out during construction. Resolution of any key
         // must therefore fail with MissingSigningKey.
-        let document = match parse_delegated_principal_key_document(
+        let document = parse_delegated_principal_key_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"project","id":"alpha"},
@@ -812,10 +811,8 @@ mod tests {
                 }
               ]
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("delegated principal document should parse: {error}"),
-        };
+        )
+        .expect("delegated principal document should parse");
 
         // The revoked key should have been filtered out, leaving zero keys.
         assert!(
@@ -836,7 +833,7 @@ mod tests {
 
     #[test]
     fn discovery_document_rejects_authority_mismatch() {
-        let document = match parse_authority_discovery_document(
+        let document = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "keys":[
@@ -851,10 +848,8 @@ mod tests {
               "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("discovery document should parse: {error}"),
-        };
+        )
+        .expect("discovery document should parse");
 
         let result = document.resolve_root_signer_binding(
             &authority("https://other.example.com"),
@@ -866,7 +861,7 @@ mod tests {
 
     #[test]
     fn discovery_document_accessors_return_expected_values() {
-        let document = match parse_authority_discovery_document(
+        let document = parse_authority_discovery_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "keys":[
@@ -882,10 +877,8 @@ mod tests {
               "revocation_endpoints":["https://issuer.example.com/revoke"],
               "issued_at":"2026-04-07T12:00:00Z"
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("discovery document should parse: {error}"),
-        };
+        )
+        .expect("discovery document should parse");
 
         assert_eq!(document.revocation_endpoints().len(), 1);
         assert_eq!(
@@ -893,20 +886,20 @@ mod tests {
                 .revocation_endpoints()
                 .first()
                 .map(|e| e.as_str())
-                .unwrap_or_else(|| panic!("expected at least one revocation endpoint")),
+                .expect("expected at least one revocation endpoint"),
             "https://issuer.example.com/revoke"
         );
         assert_eq!(
             document.issued_at(),
             Utc.with_ymd_and_hms(2026, 4, 7, 12, 0, 0)
                 .single()
-                .unwrap_or_else(|| panic!("timestamp should be valid"))
+                .expect("timestamp should be valid")
         );
     }
 
     #[test]
     fn delegated_principal_document_rejects_authority_mismatch() {
-        let document = match parse_delegated_principal_key_document(
+        let document = parse_delegated_principal_key_document(
             r#"{
               "authority_id":"https://issuer.example.com",
               "principal":{"kind":"project","id":"alpha"},
@@ -921,10 +914,8 @@ mod tests {
                 }
               ]
             }"#,
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("delegated principal document should parse: {error}"),
-        };
+        )
+        .expect("delegated principal document should parse");
 
         let result = document.resolve_signer_binding(
             &authority("https://other.example.com"),
@@ -939,25 +930,244 @@ mod tests {
         );
     }
 
+    #[test]
+    fn authority_discovery_document_exposes_all_accessors() {
+        let document = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "revocation_endpoints":["https://issuer.example.com/revoke"],
+              "issued_at":"2026-04-07T12:00:00Z",
+              "delegation":{
+                "principals_supported":true,
+                "principal_key_endpoint":"https://issuer.example.com/trustgrant/delegated-principals"
+              }
+            }"#,
+        )
+        .expect("discovery document should parse");
+
+        assert_eq!(
+            document.authority_id().as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(
+            document.signature_profile().format().as_str(),
+            "jcs+ed25519"
+        );
+        assert_eq!(
+            document.signature_profile().canonicalization().as_str(),
+            "RFC8785"
+        );
+        let delegation = document
+            .delegation()
+            .expect("delegation metadata should be present");
+        assert_eq!(
+            delegation.principal_key_endpoint(),
+            "https://issuer.example.com/trustgrant/delegated-principals"
+        );
+    }
+
+    #[test]
+    fn delegated_principal_key_document_exposes_accessors() {
+        let document = parse_delegated_principal_key_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "principal":{"kind":"project","id":"alpha"},
+              "keys":[
+                {
+                  "key_id":"project-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z",
+                  "revoked":false
+                }
+              ]
+            }"#,
+        )
+        .expect("delegated principal document should parse");
+
+        assert_eq!(
+            document.authority_id().as_str(),
+            "https://issuer.example.com"
+        );
+        assert_eq!(document.principal().kind().as_str(), "project");
+        assert_eq!(document.principal().id().as_str(), "alpha");
+        assert_eq!(document.keys().len(), 1);
+    }
+
+    #[test]
+    fn discovery_document_rejects_delegation_without_principals_supported() {
+        // A delegation block that does not declare principals_supported: true
+        // is an invalid discovery document.
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "issued_at":"2026-04-07T12:00:00Z",
+              "delegation":{"principals_supported":false,"principal_key_endpoint":"https://issuer.example.com/delegated"}
+            }"#,
+        );
+
+        assert_eq!(result, Err(TrustGrantError::InvalidDiscoveryDocument));
+    }
+
+    #[test]
+    fn discovery_document_rejects_empty_signature_format() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"","canonicalization":"RFC8785"},
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn discovery_document_rejects_too_many_revocation_endpoints() {
+        let endpoints = (0..=MAX_REVOCATION_ENDPOINTS)
+            .map(|index| format!(r#""https://revoke-{index}.example.com""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(
+            r#"{{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {{
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }}
+              ],
+              "signature_profile":{{"format":"jcs+ed25519","canonicalization":"RFC8785"}},
+              "revocation_endpoints":[{endpoints}],
+              "issued_at":"2026-04-07T12:00:00Z"
+            }}"#
+        );
+
+        let result = parse_authority_discovery_document(&json);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "discovery.revocation_endpoints",
+                max_items: MAX_REVOCATION_ENDPOINTS,
+            })
+        );
+    }
+
+    #[test]
+    fn delegated_principal_document_rejects_too_many_keys() {
+        let keys = (0..=MAX_DISCOVERY_KEYS)
+            .map(|index| {
+                format!(
+                    r#"{{
+                      "key_id":"delegated-key-{index}",
+                      "algorithm":"ed25519",
+                      "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                      "not_before":"2026-04-07T12:00:00Z",
+                      "not_after":"2026-04-08T12:00:00Z",
+                      "revoked":false
+                    }}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(
+            r#"{{
+              "authority_id":"https://issuer.example.com",
+              "principal":{{"kind":"project","id":"alpha"}},
+              "keys":[{keys}]
+            }}"#
+        );
+
+        let result = parse_delegated_principal_key_document(&json);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "delegated_principal.keys",
+                max_items: MAX_DISCOVERY_KEYS,
+            })
+        );
+    }
+
+    #[test]
+    fn discovery_document_rejects_invalid_public_key_base64() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"!!!not-base64!!!",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert_eq!(result, Err(TrustGrantError::InvalidDiscoveryDocument));
+    }
+
+    #[test]
+    fn delegated_principal_document_rejects_oversized_json() {
+        // The JSON-size guard fires before deserialization, so oversized input
+        // is rejected even when the shape itself would parse.
+        let base = r#"{"authority_id":"https://issuer.example.com","principal":{"kind":"user","id":"alice"},"keys":[]}"#;
+        let padding = " ".repeat(MAX_DELEGATED_PRINCIPAL_JSON_BYTES - base.len() + 1);
+        let json = format!("{base}{padding}");
+
+        let result = parse_delegated_principal_key_document(&json);
+
+        assert!(result.is_err());
+    }
+
     fn authority(value: &str) -> AuthorityId {
-        match AuthorityId::new(value) {
-            Ok(value) => value,
-            Err(error) => panic!("authority should be valid: {error}"),
-        }
+        AuthorityId::new(value).expect("authority should be valid")
     }
 
     fn key_id(value: &str) -> KeyId {
-        match KeyId::new(value) {
-            Ok(value) => value,
-            Err(error) => panic!("key id should be valid: {error}"),
-        }
+        KeyId::new(value).expect("key id should be valid")
     }
 
     fn signature_profile() -> SignatureProfile {
-        match SignatureProfile::new("jcs+ed25519", "RFC8785") {
-            Ok(value) => value,
-            Err(error) => panic!("signature profile should be valid: {error}"),
-        }
+        SignatureProfile::new("jcs+ed25519", "RFC8785").expect("signature profile should be valid")
     }
 
     fn validated_principal(kind: &str, id: &str) -> ValidatedPrincipal {
@@ -965,6 +1175,6 @@ mod tests {
             kind: kind.into(),
             id: id.into(),
         })
-        .unwrap_or_else(|error| panic!("validated principal should be valid: {error}"))
+        .expect("validated principal should be valid")
     }
 }

@@ -18,17 +18,22 @@ use trustgrant_error::limits::{MAX_OWNERSHIP_CHAIN_LENGTH, ensure_collection_lim
 /// [`OwnershipVerificationRecord`] that captures the verified ownership
 /// state.
 ///
-/// # `accepted_at` ordering is enforced upstream only
+/// # `accepted_at` ordering is enforced on every path
 ///
-/// This verifier consumes normalized [`OwnershipTransitionRecord`]s, which do
-/// not carry the successor's `accepted_at` timestamp. The invariant
-/// `accepted_at <= effective_at` (a transition cannot take effect before the
-/// successor accepted it) is therefore enforced ONLY on the full
-/// [`OwnershipTransitionVerifier`] path, which validates the raw wire
-/// documents that carry `accepted_at`. Integrators that construct
-/// [`OwnershipTransitionRecord`]s directly and skip that path bypass the
-/// check; the fix requires carrying `accepted_at` on the record type (the
-/// document crate) and is tracked as a cross-crate follow-up.
+/// A transition cannot take effect before the successor accepted it
+/// (`accepted_at <= effective_at`). [`OwnershipTransitionRecord`] now carries
+/// the successor's `accepted_at` timestamp, and this verifier enforces the
+/// ordering invariant itself:
+///
+/// - `ValidatedOwnershipTransitionDocument::to_record` carries the real
+///   `accepted_at` from the wire acceptance (and rejects acceptances later
+///   than the effective time — defense in depth), and
+/// - [`OwnershipTransitionVerifier`] checks it during verification.
+///
+/// Records constructed directly without a wire document therefore cannot
+/// bypass the ordering check: the record type stores `accepted_at`, and this
+/// verifier rejects any transition whose acceptance is later than its
+/// effective time.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OwnershipChainVerifier;
 
@@ -158,6 +163,13 @@ impl OwnershipChainVerifier {
             }
 
             if checked_at < transition.effective_at() {
+                return Err(TrustGrantError::InvalidOwnershipTransitionChain);
+            }
+
+            // A transition cannot take effect before the successor accepted
+            // it. The record carries `accepted_at`, so a directly-constructed
+            // record cannot bypass the ordering invariant.
+            if transition.accepted_at() > transition.effective_at() {
                 return Err(TrustGrantError::InvalidOwnershipTransitionChain);
             }
 
@@ -332,7 +344,12 @@ fn ensure_selector_covered(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::collections::BTreeMap;
 
@@ -362,8 +379,7 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         );
 
-        let record =
-            result.unwrap_or_else(|error| panic!("static owner should be accepted: {error}"));
+        let record = result.expect("static owner should be accepted");
         assert_eq!(record.proof_kind(), OwnershipProofKind::StaticOwner);
     }
 
@@ -515,7 +531,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
+        .expect("validated document should be valid");
 
         // Transition only covers "item", not "user"
         let record = transition_record(
@@ -598,7 +614,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
+        .expect("validated document should be valid");
 
         // Transition covers "item" with two selectors: ["item_a"] and ["item_b"].
         // Together they cover both document values, but individually neither is
@@ -607,36 +623,34 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://successor.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["item_a".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                     OwnershipSelector::new("id", vec!["item_b".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -721,38 +735,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174099"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://final.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -780,34 +792,32 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174020"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://second.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -835,38 +845,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174030"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174099"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174010"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://final.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -939,7 +947,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("validated document should be valid: {error}"))
+        .expect("validated document should be valid")
     }
 
     fn transition_record(
@@ -983,34 +991,32 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority(origin_authority),
                 authority(predecessor_authority),
                 authority(successor_authority),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new(resource_type)
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new(resource_type).expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             effective_at,
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"))
+        .expect("transition record should be valid")
     }
 
     #[test]
@@ -1034,38 +1040,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174020"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174010"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://third.example.com"),
                 authority("https://third-b.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1080,7 +1084,7 @@ mod tests {
     }
 
     fn authority(value: &str) -> AuthorityId {
-        AuthorityId::new(value).unwrap_or_else(|error| panic!("authority should be valid: {error}"))
+        AuthorityId::new(value).expect("authority should be valid")
     }
 
     fn fixed_timestamp(
@@ -1093,12 +1097,65 @@ mod tests {
     ) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
-            .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+            .expect("fixed timestamp should be valid")
     }
 
     // -----------------------------------------------------------------
     // Time-window invariants
     // -----------------------------------------------------------------
+
+    #[test]
+    fn ownership_chain_verifier_rejects_acceptance_after_effective_at() {
+        // F3-cross-crate: the record carries `accepted_at`, so a
+        // directly-constructed record whose successor accepted the transition
+        // AFTER it took effect cannot bypass the ordering invariant — the
+        // chain verifier rejects it.
+        let document = validated_document("https://successor.example.com");
+        let record = OwnershipTransitionRecord::with_accepted_at(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    .parse::<TransitionId>()
+                    .expect("transition id should parse"),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
+                None,
+            )
+            .expect("lineage should be valid"),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://origin.example.com"),
+                authority("https://successor.example.com"),
+            )
+            .expect("parties should be valid"),
+            BTreeMap::from([(
+                ResourceTypeName::new("item").expect("resource type should be valid"),
+                OwnershipResourceScope::new(vec![
+                    OwnershipSelector::new("id", vec!["canonical_item_1".into()])
+                        .expect("selector should be valid"),
+                ])
+                .expect("resource scope should be valid"),
+            )]),
+            None,
+            // effective_at = 12:00, accepted_at = 12:30 → acceptance is LATER
+            // than the effective time.
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 7, 12, 30, 0),
+        )
+        .expect("transition record should be valid");
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[record],
+            fixed_timestamp(2026, 4, 7, 13, 0, 0),
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::InvalidOwnershipTransitionChain)
+        );
+    }
 
     #[test]
     fn ownership_chain_verifier_rejects_check_before_effective_at() {
@@ -1130,41 +1187,39 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 7, 13, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("time window should be valid: {error}"));
+        .expect("time window should be valid");
 
         // effective_at = 12:30 falls inside not_before..not_after
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://successor.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             Some(time_window),
             fixed_timestamp(2026, 4, 7, 12, 30, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         // checked_at = 14:00 is after not_after (13:00)
         let result = OwnershipChainVerifier::new().verify_document_ownership(
@@ -1196,38 +1251,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174020"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174010"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://second.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1259,38 +1312,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174020"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174099"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://second.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1314,38 +1365,36 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174099"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://successor.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1430,7 +1479,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+        .expect("document should be valid");
 
         let record = transition_record(
             "https://origin.example.com",
@@ -1503,7 +1552,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+        .expect("document should be valid");
 
         // The transition scope covers only ONE value ("canonical_item_1") of
         // an all=true type — trivially a strict subset of the type's implicit
@@ -1512,34 +1561,32 @@ mod tests {
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://successor.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["canonical_item_1".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1609,7 +1656,7 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+        .expect("document should be valid");
 
         let record = transition_record(
             "https://origin.example.com",
@@ -1685,41 +1732,39 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+        .expect("document should be valid");
 
         // Transition covers only "item_a", not "item_b".
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://successor.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["item_a".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1791,81 +1836,77 @@ mod tests {
             issuer_principal: None,
             interoperability_profile: None,
         })
-        .unwrap_or_else(|error| panic!("document should be valid: {error}"));
+        .expect("document should be valid");
 
         let first = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174010"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(1)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(1).expect("revision should be valid"),
                 None,
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new("id", vec!["item_a".into(), "item_b".into()])
-                        .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                        .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         // Second transition widens the scope to also cover "item_c".
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
                 "tgt_123e4567-e89b-12d3-a456-426614174020"
                     .parse::<TransitionId>()
-                    .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                    .expect("transition id should parse"),
                 "tgts_123e4567-e89b-12d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
-                    .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
-                GrantRevision::new(2)
-                    .unwrap_or_else(|error| panic!("revision should be valid: {error}")),
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
                 Some(
                     "tgt_123e4567-e89b-12d3-a456-426614174010"
                         .parse::<TransitionId>()
-                        .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
+                        .expect("transition id should parse"),
                 ),
             )
-            .unwrap_or_else(|error| panic!("lineage should be valid: {error}")),
+            .expect("lineage should be valid"),
             OwnershipTransitionParties::new(
                 authority("https://origin.example.com"),
                 authority("https://first.example.com"),
                 authority("https://second.example.com"),
             )
-            .unwrap_or_else(|error| panic!("parties should be valid: {error}")),
+            .expect("parties should be valid"),
             BTreeMap::from([(
-                ResourceTypeName::new("item")
-                    .unwrap_or_else(|error| panic!("resource type should be valid: {error}")),
+                ResourceTypeName::new("item").expect("resource type should be valid"),
                 OwnershipResourceScope::new(vec![
                     OwnershipSelector::new(
                         "id",
                         vec!["item_a".into(), "item_b".into(), "item_c".into()],
                     )
-                    .unwrap_or_else(|error| panic!("selector should be valid: {error}")),
+                    .expect("selector should be valid"),
                 ])
-                .unwrap_or_else(|error| panic!("resource scope should be valid: {error}")),
+                .expect("resource scope should be valid"),
             )]),
             None,
             fixed_timestamp(2026, 4, 7, 12, 15, 0),
         )
-        .unwrap_or_else(|error| panic!("transition record should be valid: {error}"));
+        .expect("transition record should be valid");
 
         let result = OwnershipChainVerifier::new().verify_document_ownership(
             &document,
@@ -1877,6 +1918,230 @@ mod tests {
             result,
             Err(TrustGrantError::OwnershipTransitionScopeMismatch),
             "a transition that widens the previous scope must be rejected"
+        );
+    }
+
+    #[test]
+    fn ownership_chain_verifier_accepts_matching_two_transition_chain() {
+        // Two sequential transitions that both transfer the exact same scope.
+        // The second transition is a strict subset (equal) of the first, so the
+        // monotone non-widening check succeeds for both the resource-type map
+        // and the ownership selectors.
+        let document = validated_document("https://final.example.com");
+
+        let first = transition_record(
+            "https://origin.example.com",
+            "https://origin.example.com",
+            "https://first.example.com",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        );
+
+        let second = OwnershipTransitionRecord::new(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                    .parse::<TransitionId>()
+                    .expect("transition id should parse"),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
+                Some(
+                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                        .parse::<TransitionId>()
+                        .expect("transition id should parse"),
+                ),
+            )
+            .expect("lineage should be valid"),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://first.example.com"),
+                authority("https://final.example.com"),
+            )
+            .expect("parties should be valid"),
+            BTreeMap::from([(
+                ResourceTypeName::new("item").expect("resource type should be valid"),
+                OwnershipResourceScope::new(vec![
+                    OwnershipSelector::new("id", vec!["canonical_item_1".into()])
+                        .expect("selector should be valid"),
+                ])
+                .expect("resource scope should be valid"),
+            )]),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 15, 0),
+        )
+        .expect("transition record should be valid");
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[first, second],
+            fixed_timestamp(2026, 4, 7, 12, 30, 0),
+        );
+
+        let record = result.expect("two-transition chain should verify");
+        assert_eq!(record.proof_kind(), OwnershipProofKind::TransitionChain);
+        assert_eq!(
+            record.active_owning_authority().as_str(),
+            "https://final.example.com"
+        );
+    }
+
+    #[test]
+    fn ownership_chain_verifier_rejects_widening_to_new_resource_type() {
+        // The second transition introduces a resource type ("user") that the
+        // first transition did not hold, which widens the delegated scope.
+        let document = validated_document("https://second.example.com");
+
+        let first = transition_record(
+            "https://origin.example.com",
+            "https://origin.example.com",
+            "https://first.example.com",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        );
+
+        let second = OwnershipTransitionRecord::new(
+            OwnershipTransitionLineage::new(
+                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                    .parse::<TransitionId>()
+                    .expect("transition id should parse"),
+                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                    .parse::<TransitionSeriesId>()
+                    .expect("transition series id should parse"),
+                GrantRevision::new(2).expect("revision should be valid"),
+                Some(
+                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                        .parse::<TransitionId>()
+                        .expect("transition id should parse"),
+                ),
+            )
+            .expect("lineage should be valid"),
+            OwnershipTransitionParties::new(
+                authority("https://origin.example.com"),
+                authority("https://first.example.com"),
+                authority("https://second.example.com"),
+            )
+            .expect("parties should be valid"),
+            BTreeMap::from([
+                (
+                    ResourceTypeName::new("item").expect("resource type should be valid"),
+                    OwnershipResourceScope::new(vec![
+                        OwnershipSelector::new("id", vec!["canonical_item_1".into()])
+                            .expect("selector should be valid"),
+                    ])
+                    .expect("resource scope should be valid"),
+                ),
+                (
+                    ResourceTypeName::new("user").expect("resource type should be valid"),
+                    OwnershipResourceScope::new(vec![
+                        OwnershipSelector::new("id", vec!["canonical_user_1".into()])
+                            .expect("selector should be valid"),
+                    ])
+                    .expect("resource scope should be valid"),
+                ),
+            ]),
+            None,
+            fixed_timestamp(2026, 4, 7, 12, 15, 0),
+        )
+        .expect("transition record should be valid");
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[first, second],
+            fixed_timestamp(2026, 4, 7, 12, 30, 0),
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::OwnershipTransitionScopeMismatch),
+            "introducing a new resource type must be rejected as scope widening"
+        );
+    }
+
+    #[test]
+    fn ownership_chain_verifier_rejects_deny_bearing_document_resource_type() {
+        // A document resource type carrying a deny selector cannot be
+        // expressed by an ownership transition's explicit finite scope.
+        let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
+            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            version: 0,
+            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            revision: 1,
+            supersedes: None,
+            supersession_policy: RawSupersessionPolicy::Coexist,
+            issuer_authority: "https://issuer.example.com".into(),
+            origin_authority: "https://origin.example.com".into(),
+            active_owning_authority: "https://successor.example.com".into(),
+            key_id: "root-key-1".into(),
+            target_scope: RawScope {
+                all: true,
+                allow: None,
+                deny: None,
+            },
+            capabilities: RawCapabilities {
+                recognize: true,
+                mint: false,
+            },
+            default_audience_scope: None,
+            resource_scope: RawResourceScope {
+                types: BTreeMap::from([(
+                    Utf16Key::new("item"),
+                    RawResourceType {
+                        all: false,
+                        allow: Some(vec![RawSelector {
+                            kind: "id".into(),
+                            all: false,
+                            values: Some(vec!["canonical_item_1".into()]),
+                            expressions: None,
+                        }]),
+                        deny: Some(vec![RawSelector {
+                            kind: "id".into(),
+                            all: false,
+                            values: Some(vec!["forbidden_item".into()]),
+                            expressions: None,
+                        }]),
+                        capabilities: RawTypeCapabilities {
+                            recognize: Some(true),
+                            mint: Some(false),
+                        },
+                        constraints: RawTypeConstraints {
+                            minting: RawMintingConstraints {
+                                max_total: None,
+                                max_per_user: None,
+                            },
+                            audience_scope: None,
+                        },
+                        operations: Some(RawOperationScope {
+                            allow: Some(vec!["custom:use".into()]),
+                            deny: None,
+                        }),
+                    },
+                )]),
+            },
+            global_constraints: None,
+            revocation: None,
+            issued_at: fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            signature: "valid-signature".into(),
+            issuer_principal: None,
+            interoperability_profile: None,
+        })
+        .expect("validated document should be valid");
+
+        let record = transition_record(
+            "https://origin.example.com",
+            "https://origin.example.com",
+            "https://successor.example.com",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+        );
+
+        let result = OwnershipChainVerifier::new().verify_document_ownership(
+            &document,
+            &[record],
+            fixed_timestamp(2026, 4, 7, 12, 30, 0),
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::OwnershipTransitionScopeMismatch),
+            "a deny-bearing document resource type must be rejected"
         );
     }
 }

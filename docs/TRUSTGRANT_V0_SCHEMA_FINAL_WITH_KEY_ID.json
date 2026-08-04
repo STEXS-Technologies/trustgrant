@@ -272,7 +272,7 @@
         "kind": {
           "type": "string",
           "minLength": 1,
-          "description": "Selector kind. The built-in kinds `authority`, `namespace`, and `actor` are matched case-insensitively; the `authority_id` alias is also recognized. For `authority`/`authority_id` kinds, every selector value must be a valid authority identifier (see the authority-id rule) and is case-normalized at validation; expression arguments on these kinds are normalized the same way. Other kinds are exact-case tokens."
+          "description": "Selector kind. The built-in kinds `authority`, `namespace`, and `actor` are matched case-insensitively; the `authority_id` alias is also recognized in any casing and canonicalized to the built-in `authority` kind. For `authority`/`authority_id` kinds, every selector value must be a valid authority identifier (see the authority-id rule) and is case-normalized at validation; expression arguments on these kinds are normalized the same way. Other kinds are exact-case tokens."
         },
         "all": {
           "type": "boolean"
@@ -305,7 +305,7 @@
               }
             }
           ],
-          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely."
+          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument is bounded by the same 256-byte limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host; scheme-less pattern arguments are case-folded entirely)."
         }
       },
       "additionalProperties": false,

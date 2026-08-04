@@ -1326,7 +1326,9 @@ dependencies = [
 name = "trustgrant-fuzz"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "chrono",
+ "ed25519-dalek",
  "libfuzzer-sys",
  "serde_jcs",
  "serde_json",

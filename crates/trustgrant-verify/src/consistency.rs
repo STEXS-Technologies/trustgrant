@@ -202,7 +202,10 @@ mod tests {
     use super::super::verified_grant::{
         NormalizedTrustGrantDocument, NormalizedTrustGrantDocumentParts, VerificationMetadata,
     };
-    use super::{ensure_metadata_matches_document, ensure_revocation_state_matches_document};
+    use super::{
+        ensure_metadata_matches_document, ensure_revocation_state_is_acceptable,
+        ensure_revocation_state_matches_document, ensure_verified_grant_consistent,
+    };
     use chrono::{TimeZone, Utc};
     use trustgrant_discovery::{
         AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
@@ -1183,6 +1186,73 @@ mod tests {
             "non-revocable for non-revocable grant should succeed: {:?}",
             result.err()
         );
+    }
+
+    #[test]
+    fn revocation_state_rejects_future_checked_at() {
+        // A revocation record checked strictly after verification time is
+        // incoherent (attacker-controlled future timestamp) and must be
+        // treated as stale before any freshness-policy evaluation.
+        let doc = parse_validated(REVOCABLE_DOC_JSON);
+        let record = RevocationRecord::new(
+            RevocationStatus::Active,
+            RevocationSourceKind::Api,
+            ProofFinality::Observed,
+            Utc.with_ymd_and_hms(2026, 4, 7, 12, 30, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2026, 4, 7, 14, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|e| panic!("revocation record should be valid: {e}"));
+        let metadata = matching_metadata(VerifiedRevocationState::Checked(record));
+
+        let result = ensure_revocation_state_is_acceptable(&metadata, &doc);
+
+        assert_eq!(result, Err(TrustGrantError::StaleRevocationRecord));
+    }
+
+    #[test]
+    fn verified_grant_consistency_rejects_empty_signature_document() {
+        // `into_raw_document_for_consistency_check` preserves the signature
+        // verbatim; an empty signature re-validates as `EmptyStringField` at
+        // the `ValidatedTrustGrantDocument::try_from` boundary.
+        use super::super::verified_grant::VerifiedTrustGrant;
+        use trustgrant_domain::{GrantLineage, SupersessionPolicy};
+
+        let doc = parse_validated(MATCHING_DOC_JSON);
+        let parts = NormalizedTrustGrantDocumentParts {
+            lineage: GrantLineage::new(
+                doc.lineage().trustgrant_id(),
+                doc.lineage().grant_series_id(),
+                doc.lineage().revision(),
+                doc.lineage().supersedes(),
+                SupersessionPolicy::Coexist,
+            ),
+            issuer_authority: doc.issuer_authority().clone(),
+            ownership_authority_state: doc.ownership_authority_state().clone(),
+            key_id: doc.key_id().clone(),
+            target_scope: doc.target_scope().clone(),
+            capabilities: doc.capabilities().clone(),
+            default_audience_scope: doc.default_audience_scope().to_vec(),
+            resource_scope: doc.resource_scope().clone(),
+            global_time_window: doc.global_time_window().cloned(),
+            revocation: doc.revocation().cloned(),
+            issued_at: doc.issued_at(),
+            issuer_principal: doc.issuer_principal().cloned(),
+            interoperability_profile: doc.interoperability_profile().cloned(),
+            signature: "".into(),
+        };
+        let normalized = NormalizedTrustGrantDocument::from_parts(parts);
+        let grant = VerifiedTrustGrant::new(
+            normalized,
+            matching_metadata(VerifiedRevocationState::NonRevocable),
+        );
+
+        let result = ensure_verified_grant_consistent(&grant, CanonicalizationProfile::Rfc8785);
+
+        assert_eq!(result, Err(TrustGrantError::EmptyStringField("signature")));
     }
 
     // ── rehydration failure tests ──────────────────────────────────

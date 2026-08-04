@@ -114,6 +114,12 @@ impl CanonicalizationProfile {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use super::*;
 
@@ -314,29 +320,19 @@ mod tests {
     #[test]
     fn serde_round_trip_json() {
         let key = Utf16Key::new("json round-trip");
-        let json = match serde_json::to_string(&key) {
-            Ok(j) => j,
-            Err(_) => return,
-        };
+        let json = serde_json::to_string(&key).expect("serde_json::to_string should succeed");
         assert_eq!(json, r#""json round-trip""#);
-        let deserialized: Utf16Key = match serde_json::from_str(&json) {
-            Ok(d) => d,
-            Err(_) => return,
-        };
+        let deserialized: Utf16Key =
+            serde_json::from_str(&json).expect("serde_json::from_str should succeed");
         assert_eq!(deserialized, key);
     }
 
     #[test]
     fn serde_round_trip_json_with_unicode() {
         let key = Utf16Key::new("héllo wörld 🎉");
-        let json = match serde_json::to_string(&key) {
-            Ok(j) => j,
-            Err(_) => return,
-        };
-        let deserialized: Utf16Key = match serde_json::from_str(&json) {
-            Ok(d) => d,
-            Err(_) => return,
-        };
+        let json = serde_json::to_string(&key).expect("serde_json::to_string should succeed");
+        let deserialized: Utf16Key =
+            serde_json::from_str(&json).expect("serde_json::from_str should succeed");
         assert_eq!(deserialized, key);
     }
 }

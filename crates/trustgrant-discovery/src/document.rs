@@ -468,7 +468,12 @@ fn normalize_non_empty_token<'value>(
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
+#[allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::unwrap_in_result
+)]
 mod tests {
     use std::borrow::Borrow;
 
@@ -501,24 +506,16 @@ mod tests {
     #[test]
     fn resolved_signer_binding_keeps_key_and_profile() {
         let binding = ResolvedSignerBinding::new(
-            match AuthorityId::new("https://issuer.example.com") {
-                Ok(value) => value,
-                Err(error) => panic!("authority should be valid: {error}"),
-            },
-            match AuthorityKeyRecord::new(
+            AuthorityId::new("https://issuer.example.com").expect("authority should be valid"),
+            AuthorityKeyRecord::new(
                 "root-key-1",
                 "ed25519",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
                 fixed_timestamp(2026, 4, 8, 12, 0, 0),
-            ) {
-                Ok(value) => value,
-                Err(error) => panic!("key record should be valid: {error}"),
-            },
-            match SignatureProfile::new("jcs+ed25519", "RFC8785") {
-                Ok(value) => value,
-                Err(error) => panic!("profile should be valid: {error}"),
-            },
+            )
+            .expect("key record should be valid"),
+            SignatureProfile::new("jcs+ed25519", "RFC8785").expect("profile should be valid"),
             None,
         );
 
@@ -526,6 +523,10 @@ mod tests {
         assert_eq!(
             binding.signature_profile().canonicalization().as_str(),
             "RFC8785"
+        );
+        assert_eq!(
+            binding.issuer_authority().as_str(),
+            "https://issuer.example.com"
         );
         assert!(
             binding
@@ -570,7 +571,7 @@ mod tests {
     ) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(year, month, day, hour, minute, second)
             .single()
-            .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
+            .expect("fixed timestamp should be valid")
     }
 
     // ============================================================
@@ -579,19 +580,13 @@ mod tests {
 
     #[test]
     fn algorithm_name_valid_construction() {
-        let alg = match AlgorithmName::new("ed25519") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let alg = AlgorithmName::new("ed25519").expect("should be valid");
         assert_eq!(alg.as_str(), "ed25519");
     }
 
     #[test]
     fn algorithm_name_trims_and_accepts_leading_trailing_whitespace() {
-        let alg = match AlgorithmName::new("  ed25519  ") {
-            Ok(value) => value,
-            Err(error) => panic!("should trim and be valid: {error}"),
-        };
+        let alg = AlgorithmName::new("  ed25519  ").expect("should trim and be valid");
         assert_eq!(alg.as_str(), "ed25519");
     }
 
@@ -643,10 +638,7 @@ mod tests {
     #[test]
     fn algorithm_name_at_exact_length_limit() {
         let valid = "a".repeat(MAX_ALGORITHM_NAME_BYTES);
-        let alg = match AlgorithmName::new(&valid) {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid at limit: {error}"),
-        };
+        let alg = AlgorithmName::new(&valid).expect("should be valid at limit");
         assert_eq!(alg.as_str(), &valid);
     }
 
@@ -663,19 +655,13 @@ mod tests {
 
     #[test]
     fn public_key_material_valid_construction() {
-        let pk = match PublicKeyMaterial::new("abc123base64") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let pk = PublicKeyMaterial::new("abc123base64").expect("should be valid");
         assert_eq!(pk.as_str(), "abc123base64");
     }
 
     #[test]
     fn public_key_material_trims_whitespace() {
-        let pk = match PublicKeyMaterial::new("  YWJjMTIz  ") {
-            Ok(value) => value,
-            Err(error) => panic!("should trim and be valid: {error}"),
-        };
+        let pk = PublicKeyMaterial::new("  YWJjMTIz  ").expect("should trim and be valid");
         assert_eq!(pk.as_str(), "YWJjMTIz");
     }
 
@@ -734,11 +720,7 @@ mod tests {
 
         // Unpadded standard base64 (JOSE/JWK interop).
         let unpadded = PublicKeyMaterial::new("YWJjMTI");
-        assert!(
-            unpadded.is_ok(),
-            "unpadded base64 must be accepted: {:?}",
-            unpadded.err()
-        );
+        assert!(unpadded.is_ok());
     }
 
     #[test]
@@ -763,11 +745,7 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         );
-        assert!(
-            result.is_ok(),
-            "32-byte base64 key should be accepted: {:?}",
-            result.err()
-        );
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -780,11 +758,7 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         );
-        assert!(
-            result.is_ok(),
-            "unpadded 32-byte base64 key should be accepted: {:?}",
-            result.err()
-        );
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -798,11 +772,7 @@ mod tests {
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
         );
-        assert!(
-            valid.is_ok(),
-            "`Ed25519` with a 32-byte key should be accepted: {:?}",
-            valid.err()
-        );
+        assert!(valid.is_ok());
 
         let wrong_length = AuthorityKeyRecord::new(
             "root-key-1",
@@ -824,10 +794,7 @@ mod tests {
 
     #[test]
     fn signature_format_valid_construction() {
-        let fmt = match SignatureFormat::new("jcs+ed25519") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let fmt = SignatureFormat::new("jcs+ed25519").expect("should be valid");
         assert_eq!(fmt.as_str(), "jcs+ed25519");
     }
 
@@ -865,10 +832,7 @@ mod tests {
     #[test]
     fn signature_format_at_exact_length_limit() {
         let valid = "f".repeat(MAX_SIGNATURE_PROFILE_FORMAT_BYTES);
-        let fmt = match SignatureFormat::new(&valid) {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid at limit: {error}"),
-        };
+        let fmt = SignatureFormat::new(&valid).expect("should be valid at limit");
         assert_eq!(fmt.as_str(), &valid);
     }
 
@@ -885,10 +849,7 @@ mod tests {
 
     #[test]
     fn canonicalization_name_valid_construction() {
-        let name = match CanonicalizationName::new("RFC8785") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let name = CanonicalizationName::new("RFC8785").expect("should be valid");
         assert_eq!(name.as_str(), "RFC8785");
     }
 
@@ -926,10 +887,7 @@ mod tests {
     #[test]
     fn canonicalization_name_at_exact_length_limit() {
         let valid = "c".repeat(MAX_CANONICALIZATION_NAME_BYTES);
-        let name = match CanonicalizationName::new(&valid) {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid at limit: {error}"),
-        };
+        let name = CanonicalizationName::new(&valid).expect("should be valid at limit");
         assert_eq!(name.as_str(), &valid);
     }
 
@@ -946,10 +904,7 @@ mod tests {
 
     #[test]
     fn signature_profile_valid_construction() {
-        let profile = match SignatureProfile::new("jcs+ed25519", "RFC8785") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let profile = SignatureProfile::new("jcs+ed25519", "RFC8785").expect("should be valid");
         assert_eq!(profile.format().as_str(), "jcs+ed25519");
         assert_eq!(profile.canonicalization().as_str(), "RFC8785");
     }
@@ -988,10 +943,7 @@ mod tests {
 
     #[test]
     fn delegated_principal_ref_valid_construction() {
-        let dp = match DelegatedPrincipalRef::new("user", "alice") {
-            Ok(value) => value,
-            Err(error) => panic!("should be valid: {error}"),
-        };
+        let dp = DelegatedPrincipalRef::new("user", "alice").expect("should be valid");
         assert_eq!(dp.kind().as_str(), "user");
         assert_eq!(dp.id().as_str(), "alice");
     }
@@ -1060,8 +1012,7 @@ mod tests {
 
     #[test]
     fn algorithm_name_as_ref_and_borrow() {
-        let name = AlgorithmName::new("sha-256")
-            .unwrap_or_else(|e| panic!("AlgorithmName::new failed: {e}"));
+        let name = AlgorithmName::new("sha-256").expect("AlgorithmName::new should succeed");
         assert_eq!(name.as_ref(), "sha-256");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "sha-256");
@@ -1069,8 +1020,7 @@ mod tests {
 
     #[test]
     fn public_key_material_as_ref_and_borrow() {
-        let pk = PublicKeyMaterial::new("YWJjMTIz")
-            .unwrap_or_else(|e| panic!("PublicKeyMaterial::new failed: {e}"));
+        let pk = PublicKeyMaterial::new("YWJjMTIz").expect("PublicKeyMaterial::new should succeed");
         assert_eq!(pk.as_ref(), "YWJjMTIz");
         let borrowed: &str = pk.borrow();
         assert_eq!(borrowed, "YWJjMTIz");
@@ -1078,8 +1028,7 @@ mod tests {
 
     #[test]
     fn signature_format_as_ref_and_borrow() {
-        let fmt = SignatureFormat::new("jcs+ed25519")
-            .unwrap_or_else(|e| panic!("SignatureFormat::new failed: {e}"));
+        let fmt = SignatureFormat::new("jcs+ed25519").expect("SignatureFormat::new should succeed");
         assert_eq!(fmt.as_ref(), "jcs+ed25519");
         let borrowed: &str = fmt.borrow();
         assert_eq!(borrowed, "jcs+ed25519");
@@ -1087,8 +1036,8 @@ mod tests {
 
     #[test]
     fn canonicalization_name_as_ref_and_borrow() {
-        let name = CanonicalizationName::new("RFC8785")
-            .unwrap_or_else(|e| panic!("CanonicalizationName::new failed: {e}"));
+        let name =
+            CanonicalizationName::new("RFC8785").expect("CanonicalizationName::new should succeed");
         assert_eq!(name.as_ref(), "RFC8785");
         let borrowed: &str = name.borrow();
         assert_eq!(borrowed, "RFC8785");
@@ -1120,7 +1069,7 @@ mod tests {
             ts,
             ts,
         )
-        .unwrap_or_else(|error| panic!("key should be valid: {error}"));
+        .expect("key should be valid");
 
         assert!(key.is_active_at(ts));
         assert!(!key.is_active_at(make_fixed_timestamp_minus_1s(ts)));
@@ -1130,16 +1079,14 @@ mod tests {
     // ---- is_active_at helpers ---------------------------------
 
     fn make_test_key_record() -> AuthorityKeyRecord {
-        match AuthorityKeyRecord::new(
+        AuthorityKeyRecord::new(
             "test-key",
             "ed25519",
             "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0),
             fixed_timestamp(2026, 4, 8, 12, 0, 0),
-        ) {
-            Ok(value) => value,
-            Err(error) => panic!("test key record should be valid: {error}"),
-        }
+        )
+        .expect("test key record should be valid")
     }
 
     /// Subtract one second from a fixed-style timestamp by rebuilding it.
@@ -1185,5 +1132,84 @@ mod tests {
         } else {
             fixed_timestamp(y, m, d.wrapping_add(1), 0, 0, 0)
         }
+    }
+
+    // ============================================================
+    // Remaining accessors / algorithm-dispatch coverage
+    // ============================================================
+
+    #[test]
+    fn authority_key_record_accepts_unknown_algorithm_without_length_check() {
+        // Only ed25519 has a length check; unknown algorithms are deferred to
+        // the signature-verifier port. The base64 payload just needs to be
+        // valid base64, not 32 bytes.
+        let result = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ecdsa-p256",
+            "YWJjMTIz",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        );
+
+        let record = result.expect("unknown algorithm should be accepted");
+        assert_eq!(record.algorithm().as_str(), "ecdsa-p256");
+    }
+
+    #[test]
+    fn authority_key_record_public_key_accessor_returns_expected_value() {
+        let record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            fixed_timestamp(2026, 4, 7, 12, 0, 0),
+            fixed_timestamp(2026, 4, 8, 12, 0, 0),
+        )
+        .expect("key record should be valid");
+
+        assert_eq!(
+            record.public_key().as_str(),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+        assert_eq!(record.not_before(), fixed_timestamp(2026, 4, 7, 12, 0, 0));
+        assert_eq!(record.not_after(), fixed_timestamp(2026, 4, 8, 12, 0, 0));
+    }
+
+    #[test]
+    fn timestamp_helpers_wrap_seconds_minutes_hours_and_days() {
+        // minus_1s branches
+        assert_eq!(
+            make_fixed_timestamp_minus_1s(fixed_timestamp(2026, 4, 7, 12, 0, 30)),
+            fixed_timestamp(2026, 4, 7, 12, 0, 29)
+        );
+        assert_eq!(
+            make_fixed_timestamp_minus_1s(fixed_timestamp(2026, 4, 7, 12, 5, 0)),
+            fixed_timestamp(2026, 4, 7, 12, 4, 59)
+        );
+        assert_eq!(
+            make_fixed_timestamp_minus_1s(fixed_timestamp(2026, 4, 7, 12, 0, 0)),
+            fixed_timestamp(2026, 4, 7, 11, 59, 59)
+        );
+        assert_eq!(
+            make_fixed_timestamp_minus_1s(fixed_timestamp(2026, 4, 7, 0, 0, 0)),
+            fixed_timestamp(2026, 4, 6, 23, 59, 59)
+        );
+
+        // plus_1s branches
+        assert_eq!(
+            make_fixed_timestamp_plus_1s(fixed_timestamp(2026, 4, 7, 12, 0, 30)),
+            fixed_timestamp(2026, 4, 7, 12, 0, 31)
+        );
+        assert_eq!(
+            make_fixed_timestamp_plus_1s(fixed_timestamp(2026, 4, 7, 12, 5, 59)),
+            fixed_timestamp(2026, 4, 7, 12, 6, 0)
+        );
+        assert_eq!(
+            make_fixed_timestamp_plus_1s(fixed_timestamp(2026, 4, 7, 12, 59, 59)),
+            fixed_timestamp(2026, 4, 7, 13, 0, 0)
+        );
+        assert_eq!(
+            make_fixed_timestamp_plus_1s(fixed_timestamp(2026, 4, 7, 23, 59, 59)),
+            fixed_timestamp(2026, 4, 8, 0, 0, 0)
+        );
     }
 }
