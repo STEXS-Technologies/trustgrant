@@ -85,7 +85,13 @@ fuzz_target!(|data: &[u8]| {
         .revocation()
         .is_some_and(|revocation| revocation.revocable())
     {
-        match RevocationRecord::new(
+        // Bind the revocation record to the grant this target builds: the
+        // round-6 `ensure_revocation_state_is_acceptable` check rejects any
+        // checked record whose trustgrant_id does not match the document's
+        // lineage id, so the legacy nil-bound `RevocationRecord::new` would
+        // panic the round-trip assertion on the first revocable input.
+        match RevocationRecord::for_grant(
+            validated.lineage().trustgrant_id(),
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,

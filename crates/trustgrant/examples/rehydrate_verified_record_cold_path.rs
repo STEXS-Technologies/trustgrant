@@ -11,8 +11,8 @@ use trustgrant::{
     OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
     ResolvedSignerBinding, RevocationRecord, RevocationSourceKind, RevocationStatus,
     SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TrustGrantError,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrantRecord, canonicalize_trustgrant,
+    TrustGrantId, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
 
 /// Deterministic ed25519 signing key used to produce the real signature for
@@ -112,7 +112,7 @@ fn run() -> Result<u64, RehydrateVerifiedRecordError> {
     let verifier = ExampleSignatureVerifier {
         verifying_key: verifying_key(),
     };
-    let metadata = verification_metadata()?;
+    let metadata = verification_metadata(raw.trustgrant_id.parse::<TrustGrantId>()?)?;
     let artifacts = pipeline.verify_raw_document(&raw, &verifier, metadata)?;
     let record = VerifiedTrustGrantRecord::from_with_integrity_key(
         artifacts.verified_grant(),
@@ -145,13 +145,21 @@ fn parse_iterations(
         .map_err(RehydrateVerifiedRecordError::InvalidIterations)
 }
 
-fn verification_metadata() -> Result<VerificationMetadata, RehydrateVerifiedRecordError> {
+fn verification_metadata(
+    trustgrant_id: TrustGrantId,
+) -> Result<VerificationMetadata, RehydrateVerifiedRecordError> {
     Ok(VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
         VerificationPosture::Online,
         signer_binding()?,
         ownership_record()?,
-        VerifiedRevocationState::Checked(RevocationRecord::new(
+        // Bind the revocation record to the fixture grant: the verification
+        // pipeline rejects any checked record whose trustgrant_id does not
+        // match the document's lineage id (the legacy nil-bound
+        // `RevocationRecord::new` fails this check and aborts rehydration
+        // with "revocation proof does not match the requested trustgrant").
+        VerifiedRevocationState::Checked(RevocationRecord::for_grant(
+            trustgrant_id,
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,

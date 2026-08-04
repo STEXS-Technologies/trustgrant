@@ -1,10 +1,26 @@
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::str::FromStr;
 
+use serde::de::{self, Visitor};
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 
 use trustgrant_error::TrustGrantError;
+
+/// Rejects any UUID that is not an RFC 4122 UUIDv4 value.
+///
+/// Every other version and variant (including the nil UUID) is rejected so
+/// that reserved sentinels like the revocation crate's `UNBOUND_GRANT_ID` can
+/// never be produced from wire-parsed input and mistaken for a legitimate
+/// binding. Shared by the string parser and the serde deserializer so both
+/// entry points enforce the same version/variant strictness.
+fn validate_uuid_v4(uuid: Uuid) -> Result<Uuid, TrustGrantError> {
+    if uuid.get_version_num() != 4 || uuid.get_variant() != Variant::RFC4122 {
+        return Err(TrustGrantError::InvalidIdUuid);
+    }
+
+    Ok(uuid)
+}
 
 fn parse_prefixed_uuid(
     value: &str,
@@ -23,22 +39,74 @@ fn parse_prefixed_uuid(
         TrustGrantError::InvalidIdUuid
     })?;
 
-    // Only RFC 4122 UUIDv4 values are valid protocol IDs. Every other version
-    // and variant (including the nil UUID) is rejected so that reserved
-    // sentinels like the revocation crate's `UNBOUND_GRANT_ID` can never be
-    // produced from wire-parsed input and mistaken for a legitimate binding.
-    if uuid.get_version_num() != 4 || uuid.get_variant() != Variant::RFC4122 {
-        return Err(TrustGrantError::InvalidIdUuid);
+    validate_uuid_v4(uuid)
+}
+
+/// Parses one serde-provided string into a validated UUID.
+///
+/// Accepts both the prefixed wire form (`tg_<uuidv4>`, via
+/// [`parse_prefixed_uuid`]) and the bare form (`<uuidv4>`) that the derived
+/// `Serialize` emits for these newtypes. Either way the value must be a
+/// valid RFC 4122 UUIDv4 — nil and non-v4 ids are rejected on deserialization
+/// exactly as they are on `FromStr`.
+fn parse_serde_uuid(value: &str, expected_prefix: &'static str) -> Result<Uuid, TrustGrantError> {
+    if !value.contains('_') {
+        // No separator: this is the bare form produced by the derived
+        // `Serialize`. Still subject to the full v4/variant validation.
+        let uuid = Uuid::parse_str(value).map_err(|_uuid_error| TrustGrantError::InvalidIdUuid)?;
+        return validate_uuid_v4(uuid);
     }
 
-    Ok(uuid)
+    // Has a separator: must be `expected_prefix_<uuidv4>`. Delegating back to
+    // the string parser keeps prefix, UUID syntax, and v4/variant checks in
+    // one place. A value whose prefix does not match (e.g. `tgs_...`
+    // deserialized as a `TrustGrantId`) is rejected exactly like `FromStr`
+    // rejects it.
+    parse_prefixed_uuid(value, expected_prefix)
+}
+
+/// Deserializes a prefixed-UUID newtype from a string.
+///
+/// The newtypes' derived `Deserialize` delegated straight to `Uuid`'s
+/// implementation, bypassing the v4/variant validation in
+/// [`parse_prefixed_uuid`] (a nil or v1 id would parse). Routing through
+/// [`parse_serde_uuid`] closes that gap: non-v4 and nil ids are rejected on
+/// deserialization too, so a record that relies on serde alone can never
+/// resurrect a reserved sentinel id.
+fn deserialize_prefixed_uuid<'de, D>(
+    deserializer: D,
+    expected_prefix: &'static str,
+) -> Result<Uuid, D::Error>
+where
+    D: de::Deserializer<'de>,
+{
+    struct PrefixedUuidStringVisitor {
+        expected_prefix: &'static str,
+    }
+
+    impl Visitor<'_> for PrefixedUuidStringVisitor {
+        type Value = Uuid;
+
+        fn expecting(&self, formatter: &mut Formatter<'_>) -> FmtResult {
+            formatter.write_str("a string in the form `<prefix>_<uuidv4>` or `<uuidv4>`")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            parse_serde_uuid(value, self.expected_prefix).map_err(E::custom)
+        }
+    }
+
+    deserializer.deserialize_str(PrefixedUuidStringVisitor { expected_prefix })
 }
 
 macro_rules! prefixed_uuid_newtype {
     ($(#[$attr:meta])* $name:ident, $prefix:literal) => {
         $(#[$attr])*
         #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize,
         )]
         pub struct $name(Uuid);
 
@@ -73,6 +141,15 @@ macro_rules! prefixed_uuid_newtype {
 
             fn from_str(value: &str) -> Result<Self, Self::Err> {
                 Ok(Self(parse_prefixed_uuid(value, $prefix)?))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: de::Deserializer<'de>,
+            {
+                deserialize_prefixed_uuid(deserializer, $prefix).map(Self)
             }
         }
     };
@@ -320,5 +397,64 @@ mod tests {
                 expected_prefix: "tgts"
             })
         );
+    }
+
+    #[test]
+    fn deserialize_rejects_nil_trustgrant_id() {
+        // The reserved nil id must be rejected by serde exactly as it is by
+        // `FromStr` — the derived `Deserialize` bypass used to accept it.
+        assert!(
+            serde_json::from_str::<TrustGrantId>("\"tg_00000000-0000-0000-0000-000000000000\"")
+                .is_err()
+        );
+        // The bare form (what derived `Serialize` emits) must also reject nil.
+        assert!(
+            serde_json::from_str::<TrustGrantId>("\"00000000-0000-0000-0000-000000000000\"")
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<GrantSeriesId>("\"tgs_00000000-0000-0000-0000-000000000000\"")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn deserialize_rejects_non_v4_trustgrant_id() {
+        // A well-formed but version-1 UUID must not deserialize either.
+        assert!(
+            serde_json::from_str::<TrustGrantId>("\"tg_123e4567-e89b-12d3-a456-426614174000\"")
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<TrustGrantId>("\"123e4567-e89b-12d3-a456-426614174000\"")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn deserialize_rejects_wrong_prefix_and_bad_uuids() {
+        // Wrong prefix on the prefixed form is rejected, mirroring `FromStr`.
+        let valid_v4 = "123e4567-e89b-42d3-a456-426614174000";
+        assert!(serde_json::from_str::<TrustGrantId>(&format!("\"tgs_{valid_v4}\"")).is_err());
+        // A non-UUID bare string is rejected too.
+        assert!(serde_json::from_str::<TrustGrantId>("\"not-a-uuid\"").is_err());
+    }
+
+    #[test]
+    fn deserialize_valid_v4_id_round_trips() {
+        // A generated id survives the serde round-trip: the derived
+        // `Serialize` emits the bare UUID and the custom `Deserialize` parses
+        // it back (still enforcing v4).
+        let id = TrustGrantId::generate();
+        let json = serde_json::to_string(&id).expect("serialization should succeed");
+        let reparsed =
+            serde_json::from_str::<TrustGrantId>(&json).expect("deserialization should succeed");
+        assert_eq!(reparsed, id);
+
+        // The prefixed wire form is accepted as well.
+        let prefixed = format!("\"{id}\"");
+        let prefixed_reparsed = serde_json::from_str::<TrustGrantId>(&prefixed)
+            .expect("prefixed deserialization should succeed");
+        assert_eq!(prefixed_reparsed, id);
     }
 }
