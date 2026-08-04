@@ -11,16 +11,18 @@ use chrono::{TimeZone, Utc};
 
 use trustgrant::limits;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, BundleRevocationProof, CustomOperationName,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RawOwnershipTransitionDocument,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationFreshnessPolicy, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SelectorContext, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, SupersessionPolicy, TemplateRef,
-    TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal, VerificationContext,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant, parse_authority_discovery_document, parse_revocation_status_proof,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    BundleRevocationProof, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
+    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId,
+    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, RequestedCapability, RequestedOperation,
+    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SelectorContext, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
+    SupersessionPolicy, TemplateRef, TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal,
+    VerificationContext, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrant, parse_authority_discovery_document,
+    parse_revocation_status_proof,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,7 +81,7 @@ const MULTI_RESOURCE_TRUSTGRANT_JSON: &str = r#"{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}},
     "badge":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["achievements"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -104,7 +106,7 @@ const SELECTOR_EXPRESSION_TRUSTGRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":null,"expressions":["startsWith(\"weapon_\")"]}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -229,7 +231,7 @@ const CAP_BRANCH1_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -254,7 +256,7 @@ const CAP_BRANCH2_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":null},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -279,7 +281,7 @@ const CAP_BRANCH3_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -308,7 +310,7 @@ const OP_SCOPE_CREATE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["create"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -333,7 +335,7 @@ const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -362,7 +364,7 @@ const SUPERSESSION_COEXIST_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -387,7 +389,7 @@ const SUPERSESSION_SUPERSEDE_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -423,7 +425,9 @@ fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMet
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor re-stamps
+                // evaluated_at to its own clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -520,7 +524,10 @@ fn simple_mint_request(resource_type: &str, namespace: &str) -> EvaluationReques
 
     EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -530,6 +537,40 @@ fn simple_mint_request(resource_type: &str, namespace: &str) -> EvaluationReques
     )
     .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"))
     .verify_selectors()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor. `EvaluationEngine::evaluate` is read-only and refuses
+/// mint requests (F5).
+fn mint_outcome(grant: &VerifiedTrustGrant, request: EvaluationRequest) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(request.with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn simple_recognize_request(resource_type: &str, namespace: &str) -> EvaluationRequest {
@@ -730,13 +771,11 @@ fn capabilities_inheritance_global_overrides_per_type() {
     // Branch 2: global mint=false, per-type mint=null → falls through to global → CapabilityDisabled
     // Branch 3: global mint=false, per-type mint=true → per-type overrides → allowed
 
-    let engine = EvaluationEngine::new();
-
     // Branch 1: global=true, per-type=false → CapabilityDisabled
     {
         let grant = verified_grant_from_json(CAP_BRANCH1_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),
@@ -748,7 +787,7 @@ fn capabilities_inheritance_global_overrides_per_type() {
     {
         let grant = verified_grant_from_json(CAP_BRANCH2_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::CapabilityDisabled),
@@ -760,7 +799,7 @@ fn capabilities_inheritance_global_overrides_per_type() {
     {
         let grant = verified_grant_from_json(CAP_BRANCH3_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert!(
             outcome.decision().is_allowed(),
             "branch 3: global mint=false, per-type mint=true should allow mint",
@@ -840,13 +879,11 @@ fn origin_authority_mismatch_denies_evaluation() {
 
 #[test]
 fn mint_with_explicit_operations_scope() {
-    let engine = EvaluationEngine::new();
-
     // Sub-test: operations scope contains "create" → mint allowed.
     {
         let grant = verified_grant_from_json(OP_SCOPE_CREATE_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert!(
             outcome.decision().is_allowed(),
             "mint should be allowed when operations scope contains 'create'",
@@ -857,7 +894,7 @@ fn mint_with_explicit_operations_scope() {
     {
         let grant = verified_grant_from_json(OP_SCOPE_RECOGNIZE_JSON);
         let request = simple_mint_request("item", "weapons");
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = mint_outcome(&grant, request);
         assert_eq!(
             outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::OperationDenied),
@@ -918,7 +955,7 @@ const DENY_NULL_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -943,7 +980,7 @@ const DENY_EMPTY_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":[],"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -1095,7 +1132,7 @@ const MIXED_OPS_GRANT_JSON: &str = r#"{
   "resource_scope":{"types":{
     "item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize","custom:export"],"deny":null}}
   }},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -1437,7 +1474,7 @@ const DELEGATED_CAPABILITY_GRANT_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -1496,7 +1533,7 @@ const COEXIST_SERIES_GRANT_A_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -1519,7 +1556,7 @@ const COEXIST_SERIES_GRANT_B_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":false},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",

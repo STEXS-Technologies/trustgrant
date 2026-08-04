@@ -23,9 +23,17 @@ pub struct DiscoveryRevocationPolicy {
 impl DiscoveryRevocationPolicy {
     /// Creates one validated discovery-side revocation policy.
     ///
+    /// The status endpoint is normalized the same way as the grant document's
+    /// `revocation.revocation_endpoint`: surrounding whitespace is trimmed and
+    /// empty/whitespace-only values are rejected.
+    ///
     /// # Errors
     ///
-    /// Returns [`TrustGrantError`] when one of the TTL values is zero.
+    /// Returns [`TrustGrantError::EmptyStringField`] when the status endpoint
+    /// is empty after trimming.
+    ///
+    /// Returns [`TrustGrantError::InvalidRevocationPolicy`] when one of the TTL
+    /// values is zero.
     pub fn new(
         status_endpoint: impl Into<CompactString>,
         non_revoked_ttl_seconds: u64,
@@ -35,8 +43,16 @@ impl DiscoveryRevocationPolicy {
             return Err(TrustGrantError::InvalidRevocationPolicy);
         }
 
+        let status_endpoint = status_endpoint.into();
+        let trimmed_status_endpoint = status_endpoint.trim();
+        if trimmed_status_endpoint.is_empty() {
+            return Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_policy.status_endpoint",
+            ));
+        }
+
         Ok(Self {
-            status_endpoint: status_endpoint.into(),
+            status_endpoint: CompactString::from(trimmed_status_endpoint),
             non_revoked_ttl_seconds,
             max_stale_seconds,
         })
@@ -66,12 +82,25 @@ pub struct DiscoveryDelegation {
 }
 
 impl DiscoveryDelegation {
-    /// Principal key endpoint participates in delegated key resolution.
-    #[must_use]
-    pub fn new(principal_key_endpoint: impl Into<CompactString>) -> Self {
-        Self {
-            principal_key_endpoint: principal_key_endpoint.into(),
+    /// Creates one discovery delegation, normalizing the principal-key
+    /// endpoint so empty/whitespace-only values are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError::EmptyStringField`] when the principal-key
+    /// endpoint is empty after trimming.
+    pub fn new(principal_key_endpoint: impl Into<CompactString>) -> Result<Self, TrustGrantError> {
+        let principal_key_endpoint = principal_key_endpoint.into();
+        let trimmed_endpoint = principal_key_endpoint.trim();
+        if trimmed_endpoint.is_empty() {
+            return Err(TrustGrantError::EmptyStringField(
+                "discovery.delegation.principal_key_endpoint",
+            ));
         }
+
+        Ok(Self {
+            principal_key_endpoint: CompactString::from(trimmed_endpoint),
+        })
     }
 
     /// Principal key endpoint participates in delegated key resolution.
@@ -367,9 +396,23 @@ impl TryFrom<RawAuthorityDiscoveryDocument> for AuthorityDiscoveryDocument {
             revocation_endpoints.len(),
             MAX_REVOCATION_ENDPOINTS,
         )?;
+        // Mirror the grant document's endpoint validation: every revocation
+        // endpoint must be non-empty after trimming.
+        let revocation_endpoints = revocation_endpoints
+            .into_iter()
+            .map(|endpoint| {
+                let trimmed = endpoint.trim();
+                if trimmed.is_empty() {
+                    return Err(TrustGrantError::EmptyStringField(
+                        "discovery.revocation_endpoints",
+                    ));
+                }
+                Ok(CompactString::from(trimmed))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let delegation = match raw.delegation {
             Some(delegation) if delegation.principals_supported => {
-                Some(DiscoveryDelegation::new(delegation.principal_key_endpoint))
+                Some(DiscoveryDelegation::new(delegation.principal_key_endpoint)?)
             }
             Some(_delegation) => return Err(TrustGrantError::InvalidDiscoveryDocument),
             None => None,
@@ -783,11 +826,194 @@ mod tests {
     #[test]
     fn delegation_constructs_with_valid_data_and_accessor_returns_expected_value() {
         let delegation =
-            DiscoveryDelegation::new("https://issuer.example.com/trustgrant/delegated-principals");
+            DiscoveryDelegation::new("https://issuer.example.com/trustgrant/delegated-principals")
+                .expect("delegation should be valid");
 
         assert_eq!(
             delegation.principal_key_endpoint(),
             "https://issuer.example.com/trustgrant/delegated-principals"
+        );
+    }
+
+    #[test]
+    fn revocation_policy_rejects_empty_status_endpoint() {
+        let result = DiscoveryRevocationPolicy::new("", 120, 900);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_policy.status_endpoint"
+            ))
+        );
+    }
+
+    #[test]
+    fn revocation_policy_rejects_whitespace_only_status_endpoint() {
+        let result = DiscoveryRevocationPolicy::new("   ", 120, 900);
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_policy.status_endpoint"
+            ))
+        );
+    }
+
+    #[test]
+    fn revocation_policy_trims_surrounding_whitespace_from_status_endpoint() {
+        let policy = DiscoveryRevocationPolicy::new(
+            "  https://issuer.example.com/trustgrant/revoke  ",
+            120,
+            900,
+        )
+        .expect("policy should be valid");
+
+        assert_eq!(
+            policy.status_endpoint(),
+            "https://issuer.example.com/trustgrant/revoke"
+        );
+    }
+
+    #[test]
+    fn delegation_rejects_empty_principal_key_endpoint() {
+        let result = DiscoveryDelegation::new("");
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.delegation.principal_key_endpoint"
+            ))
+        );
+    }
+
+    #[test]
+    fn delegation_rejects_whitespace_only_principal_key_endpoint() {
+        let result = DiscoveryDelegation::new("   ");
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.delegation.principal_key_endpoint"
+            ))
+        );
+    }
+
+    #[test]
+    fn discovery_document_rejects_empty_revocation_endpoint_entry() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "revocation_endpoints":["https://issuer.example.com/revoke",""],
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_endpoints"
+            ))
+        );
+    }
+
+    #[test]
+    fn discovery_document_rejects_whitespace_only_revocation_endpoint_entry() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "revocation_endpoints":["https://issuer.example.com/revoke","   "],
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_endpoints"
+            ))
+        );
+    }
+
+    #[test]
+    fn discovery_document_rejects_empty_revocation_policy_status_endpoint() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "revocation_policy":{
+                "status_endpoint":"",
+                "non_revoked_ttl_seconds":120,
+                "max_stale_seconds":900
+              },
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.revocation_policy.status_endpoint"
+            ))
+        );
+    }
+
+    #[test]
+    fn discovery_document_rejects_empty_delegation_principal_key_endpoint() {
+        let result = parse_authority_discovery_document(
+            r#"{
+              "authority_id":"https://issuer.example.com",
+              "keys":[
+                {
+                  "key_id":"root-key-1",
+                  "algorithm":"ed25519",
+                  "public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "not_before":"2026-04-07T12:00:00Z",
+                  "not_after":"2026-04-08T12:00:00Z"
+                }
+              ],
+              "signature_profile":{"format":"jcs+ed25519","canonicalization":"RFC8785"},
+              "delegation":{
+                "principals_supported":true,
+                "principal_key_endpoint":""
+              },
+              "issued_at":"2026-04-07T12:00:00Z"
+            }"#,
+        );
+
+        assert_eq!(
+            result,
+            Err(TrustGrantError::EmptyStringField(
+                "discovery.delegation.principal_key_endpoint"
+            ))
         );
     }
 

@@ -10,13 +10,14 @@
 use chrono::{TimeZone, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
-    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    EvaluationDenyReason, EvaluationEngine, EvaluationOutcome, EvaluationRequest,
+    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest, OwnershipProofKind,
+    OwnershipVerificationRecord, ProofFinality, RequestedCapability, RequestedOperation,
+    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef, RevocationRecord,
+    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
+    SignatureVerifier, TemplateRef, TrustGrantError, VerificationMetadata, VerificationPipeline,
+    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
 };
 
 // ---------------------------------------------------------------------------
@@ -110,7 +111,10 @@ fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMet
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor and
+                // `authorize_mutation` re-stamp evaluated_at to their own
+                // clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -163,6 +167,41 @@ fn verified_grant_from_json(json: &str, revocation_status: RevocationStatus) -> 
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
 
     artifacts.verified_grant().clone()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5).
+fn mint_outcome(grant: &VerifiedTrustGrant, request: EvaluationRequest) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(request.with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 /// Builds a standard recognize request targeting the grant's expected authorities.
@@ -535,7 +574,7 @@ fn missing_mint_context_evaluation_denied() {
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -556,7 +595,10 @@ fn missing_mint_context_evaluation_denied() {
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -572,11 +614,19 @@ fn missing_mint_context_evaluation_denied() {
     // NOTE: We do NOT call request.with_mint_context_for_testing(...) — intentionally omitting it.
     let request = request.verify_selectors();
 
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&grant, &request);
+    // A mint without caller-supplied counters is evaluated through
+    // `authorize_mutation` (the public mutation boundary), which does NOT
+    // inject counters, so the missing-context denial is observable there.
+    let mutation = MutationRequest::try_from(request.with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+    let authorization = EvaluationEngine::new()
+        .authorize_mutation(&grant, &mutation)
+        .unwrap_or_else(|error| panic!("authorization should succeed: {error}"));
 
     assert_eq!(
-        outcome.decision().deny_reason(),
+        authorization.outcome().decision().deny_reason(),
         Some(EvaluationDenyReason::MissingMintContext)
     );
 }
@@ -601,7 +651,7 @@ const MINT_WITHOUT_PRINCIPAL_SCOPE_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -626,7 +676,10 @@ fn unverified_selectors_denies_mint() {
 
     let request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -636,10 +689,9 @@ fn unverified_selectors_denies_mint() {
     )
     .unwrap_or_else(|error| panic!("evaluation request should be valid: {error}"));
 
-    // NOTE: No .verify_selectors() call
-
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&grant, &request);
+    // NOTE: No .verify_selectors() call — the request must remain unverified so
+    // the executor boundary surfaces UnverifiedSelectors.
+    let outcome = mint_outcome(&grant, request);
 
     assert_eq!(
         outcome.decision().deny_reason(),
@@ -751,7 +803,7 @@ const MISSING_AUDIENCE_PRINCIPAL_CONTEXT_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -778,7 +830,10 @@ fn missing_audience_principal_context_evaluation_denied() {
 
     let request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -792,8 +847,7 @@ fn missing_audience_principal_context_evaluation_denied() {
 
     // NOTE: No .insert_audience_principal_selector() call
 
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&grant, &request);
+    let outcome = mint_outcome(&grant, request);
 
     assert_eq!(
         outcome.decision().deny_reason(),
@@ -863,7 +917,7 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_minting_only"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QA==",
@@ -906,7 +960,10 @@ fn block_minting_only_survives_verification_and_denies_mint() {
 
     let mut mint_req = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -923,7 +980,7 @@ fn block_minting_only_survives_verification_and_denies_mint() {
         .verify_selectors();
 
     // Mint should be denied with Revoked
-    let second_outcome = engine.evaluate(grant, &mint_req);
+    let second_outcome = mint_outcome(grant, mint_req);
     assert!(!second_outcome.decision().is_allowed());
     assert_eq!(
         second_outcome.decision().deny_reason(),

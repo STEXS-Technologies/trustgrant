@@ -18,15 +18,16 @@ use chrono::{TimeZone, Utc};
 
 use trustgrant::document::raw::{RawCapabilities, RawScope};
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    GrantRevision, MintContext, OwnershipChainVerifier, OwnershipProofKind, OwnershipResourceScope,
-    OwnershipSelector, OwnershipTransitionLineage, OwnershipTransitionParties,
-    OwnershipTransitionRecord, OwnershipVerificationRecord, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    ResourceTypeName, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
-    TemplateRef, TransitionId, TransitionSeriesId, TrustGrantDraft, TrustGrantDraftAuthorities,
-    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    EvaluationDenyReason, EvaluationEngine, EvaluationOutcome, EvaluationRequest, GrantRevision,
+    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
+    OwnershipChainVerifier, OwnershipProofKind, OwnershipResourceScope, OwnershipSelector,
+    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
+    OwnershipVerificationRecord, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
+    ResourceBinding, ResourceContext, ResourceRef, ResourceTypeName, SignatureProfile,
+    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TransitionId, TransitionSeriesId,
+    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata,
+    VerificationPipeline, VerificationPosture, VerifiedRevocationState,
 };
 
 // ---------------------------------------------------------------------------
@@ -184,7 +185,10 @@ fn mint_request() -> EvaluationRequest {
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new(TARGET)
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new(AUDIENCE)
@@ -199,6 +203,49 @@ fn mint_request() -> EvaluationRequest {
         .unwrap_or_else(|error| panic!("principal selector should be valid: {error}"));
 
     request.verify_selectors()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor — returning the grant-evaluation outcome.
+///
+/// `EvaluationEngine::evaluate` is the read-only path and refuses mint-shaped
+/// requests (F5), so minting-constraint outcomes are exercised here instead.
+fn mint_outcome(
+    grant: &trustgrant::VerifiedTrustGrant,
+    request: EvaluationRequest,
+) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+    .with_actor(actor())
+    .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -251,9 +298,12 @@ fn preset_full_access_verifies_and_evaluates_recognize_and_mint() {
     assert!(recognize.decision().is_allowed());
     assert_eq!(recognize.decision().deny_reason(), None);
 
-    let mint = engine.evaluate(
+    // Minting is state-changing; it is exercised through the sanctioned
+    // mutation path (the reference executor) rather than the read-only
+    // `evaluate` path.
+    let mint = mint_outcome(
         &verified_grant,
-        &mint_request().with_mint_context_for_testing(MintContext::new(0, 0)),
+        mint_request().with_mint_context_for_testing(MintContext::new(0, 0)),
     );
     assert!(mint.decision().is_allowed());
     assert_eq!(mint.decision().deny_reason(), None);
@@ -281,7 +331,7 @@ fn preset_mint_with_constraints_enforces_max_total() {
             .with_quantity(5)
             .unwrap_or_else(|error| panic!("quantity should be valid: {error}")),
     );
-    let outcome = engine.evaluate(&verified_grant, &within_limit);
+    let outcome = mint_outcome(&verified_grant, within_limit);
     assert!(outcome.decision().is_allowed());
     assert_eq!(outcome.decision().deny_reason(), None);
 
@@ -291,7 +341,7 @@ fn preset_mint_with_constraints_enforces_max_total() {
             .with_quantity(15)
             .unwrap_or_else(|error| panic!("quantity should be valid: {error}")),
     );
-    let denied = engine.evaluate(&verified_grant, &over_limit);
+    let denied = mint_outcome(&verified_grant, over_limit);
     assert!(!denied.decision().is_allowed());
     assert_eq!(
         denied.decision().deny_reason(),

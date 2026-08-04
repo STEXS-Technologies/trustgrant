@@ -29,13 +29,16 @@ const TOLERANT_STANDARD_BASE64: GeneralPurpose = GeneralPurpose::new(
 
 /// The output of a successful verification pipeline.
 ///
-/// Contains both the [`VerifiedTrustGrant`] (validated document +
-/// verification metadata) and the canonical signable bytes that were used
-/// for signature verification.
+/// Contains the [`VerifiedTrustGrant`] (validated document + verification
+/// metadata), the canonical signable bytes that were used for signature
+/// verification, and the original wire document that was verified. The wire
+/// document is retained so persistence layers can bind the signed content to
+/// the canonical bytes (see [`VerifiedTrustGrantRecord`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationArtifacts {
     verified_grant: VerifiedTrustGrant,
     canonical_bytes: CanonicalTrustGrantBytes,
+    wire_document: RawTrustGrantDocument,
 }
 
 impl VerificationArtifacts {
@@ -48,6 +51,13 @@ impl VerificationArtifacts {
     #[must_use]
     pub const fn canonical_bytes(&self) -> &CanonicalTrustGrantBytes {
         &self.canonical_bytes
+    }
+
+    /// The original wire document that was verified. Retained so persisted
+    /// records can bind the signed document content to the canonical bytes.
+    #[must_use]
+    pub const fn wire_document(&self) -> &RawTrustGrantDocument {
+        &self.wire_document
     }
 }
 
@@ -282,13 +292,22 @@ impl VerificationPipeline {
             context.verified_at(),
         )?;
         let revocation = if requires_revocation_check(&validated_document) {
-            VerifiedRevocationState::Checked(
-                sources.revocation_source().resolve_revocation_record(
-                    &validated_document,
-                    &signer_binding,
-                    context,
-                )?,
-            )
+            let record = sources.revocation_source().resolve_revocation_record(
+                &validated_document,
+                &signer_binding,
+                context,
+            )?;
+
+            // Mirror the bundle-path grant-binding check: a revocation record
+            // resolved for a DIFFERENT grant (e.g. a misrouted adapter or
+            // cache) must never satisfy this document's revocation check,
+            // otherwise the grant could evaluate as allowed without its own
+            // status being verified.
+            if record.trustgrant_id() != validated_document.lineage().trustgrant_id() {
+                return Err(TrustGrantError::RevocationProofGrantMismatch);
+            }
+
+            VerifiedRevocationState::Checked(record)
         } else {
             VerifiedRevocationState::NonRevocable
         };
@@ -343,6 +362,7 @@ fn verify_impl(
     Ok(VerificationArtifacts {
         verified_grant: VerifiedTrustGrant::new(validated_document, metadata),
         canonical_bytes,
+        wire_document: raw_document.clone(),
     })
 }
 
@@ -355,20 +375,25 @@ fn requires_revocation_check(document: &ValidatedTrustGrantDocument) -> bool {
 /// Validates that a document signature is well-formed base64 and decodes to
 /// the byte length expected for the resolved signature algorithm.
 ///
-/// The check is fail-closed for known algorithms (`ed25519` → 64 bytes) and is
-/// case-insensitive so that `Ed25519` cannot bypass the length validation.
-/// Unknown algorithms are deferred to the [`SignatureVerifier`] port, whose
-/// contract mandates the same base64 and length validation. Both padded and
-/// unpadded standard base64 are accepted (JOSE/JWK interop).
+/// The check is fail-closed: only `ed25519` is supported in-core, unknown
+/// algorithms are rejected outright (the `SignatureVerifier` port contract is
+/// not relied on to reject them), and algorithm names are matched
+/// case-insensitively so that `Ed25519` cannot bypass the length validation.
+/// Both padded and unpadded standard base64 are accepted (JOSE/JWK interop).
 ///
 /// # Errors
 ///
 /// Returns [`TrustGrantError::SignatureVerificationFailed`] when the signature
-/// is not valid base64 or does not decode to the expected length.
+/// is not valid base64, does not decode to the expected length, or the
+/// resolved algorithm is not supported.
 fn validate_signature_encoding(signature: &str, algorithm: &str) -> Result<(), TrustGrantError> {
     let expected_length = match algorithm.to_ascii_lowercase().as_str() {
         "ed25519" => 64,
-        _ => return Ok(()),
+        // Fail closed on unsupported algorithms instead of deferring to the
+        // `SignatureVerifier` port: the persisted path rejects unknown
+        // algorithms as a hard error, and first-pass verification must apply
+        // the same doctrine.
+        _ => return Err(TrustGrantError::SignatureVerificationFailed),
     };
 
     let decoded = TOLERANT_STANDARD_BASE64
@@ -440,11 +465,38 @@ mod tests {
     impl RevocationProofSource for FakeRevocationSource {
         fn resolve_revocation_record(
             &self,
+            document: &ValidatedTrustGrantDocument,
+            _signer_binding: &ResolvedSignerBinding,
+            context: VerificationContext,
+        ) -> Result<RevocationRecord, TrustGrantError> {
+            RevocationRecord::for_grant(
+                document.lineage().trustgrant_id(),
+                RevocationStatus::Active,
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                context.verified_at(),
+                fixed_timestamp(2026, 4, 7, 12, 5, 0),
+            )
+        }
+    }
+
+    /// A revocation source that misroutes a record for a DIFFERENT grant into
+    /// the verification of the document — the exact failure the pipeline's
+    /// post-resolution grant-binding check must reject.
+    #[derive(Debug, Default)]
+    struct MismatchedRevocationSource;
+
+    impl RevocationProofSource for MismatchedRevocationSource {
+        fn resolve_revocation_record(
+            &self,
             _document: &ValidatedTrustGrantDocument,
             _signer_binding: &ResolvedSignerBinding,
             context: VerificationContext,
         ) -> Result<RevocationRecord, TrustGrantError> {
-            RevocationRecord::new(
+            let other_grant_id: trustgrant_domain::TrustGrantId =
+                "tg_123e4567-e89b-12d3-a456-426614179999".parse()?;
+            RevocationRecord::for_grant(
+                other_grant_id,
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -828,6 +880,28 @@ mod tests {
                 .as_str(),
             "https://issuer.example.com"
         );
+    }
+
+    #[test]
+    fn verification_pipeline_rejects_mismatched_revocation_grant_binding() {
+        // The revocation source returns a fresh Active record for a DIFFERENT
+        // grant. The pipeline must reject it with the dedicated
+        // RevocationProofGrantMismatch error instead of accepting it, which
+        // would let the document evaluate as allowed without its own
+        // revocation status being checked.
+        let pipeline = VerificationPipeline::new();
+        let result = pipeline.verify_json_str_with_sources(
+            &valid_json(VALID_ED25519_SIGNATURE),
+            &FakeSignatureVerifier,
+            VerificationSources::new(
+                &FakeDiscoverySource,
+                &MismatchedRevocationSource,
+                &FakeOwnershipSource,
+            ),
+            verification_context(),
+        );
+
+        assert_eq!(result, Err(TrustGrantError::RevocationProofGrantMismatch));
     }
 
     fn proof_bundle() -> TrustGrantProofBundle {
@@ -1363,14 +1437,18 @@ mod tests {
     }
 
     #[test]
-    fn signature_encoding_skips_validation_for_unknown_algorithm() {
-        // Algorithms outside the known set are deferred to the
-        // `SignatureVerifier` port, so the encoding pre-check is a no-op.
+    fn signature_encoding_rejects_unknown_algorithm() {
+        // Unknown algorithms fail closed on the first-pass encoding check,
+        // matching the persisted rehydration path: a renamed algorithm must
+        // never skip base64/length validation.
         let result = validate_signature_encoding("not-base64-!!", "rsa");
-        assert_eq!(result, Ok(()));
+        assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
 
         let empty_result = validate_signature_encoding("", "rsa");
-        assert_eq!(empty_result, Ok(()));
+        assert_eq!(
+            empty_result,
+            Err(TrustGrantError::SignatureVerificationFailed)
+        );
     }
 
     #[test]

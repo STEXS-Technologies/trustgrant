@@ -47,9 +47,17 @@ pub fn ensure_metadata_matches_document(
 
     // The signature-profile format must match the resolved key's algorithm
     // (`jcs+ed25519` for an ed25519 key). Any other format is a protocol
-    // violation and must fail closed.
+    // violation and must fail closed. Algorithm and format are compared
+    // case-insensitively so `Ed25519`/`jcs+ED25519` cannot cause misleading
+    // profile mismatches, consistent with every other algorithm comparison in
+    // the crate.
     let expected_format = format!("jcs+{}", signer_binding.key_record().algorithm().as_str());
-    if signer_binding.signature_profile().format().as_str() != expected_format {
+    if !signer_binding
+        .signature_profile()
+        .format()
+        .as_str()
+        .eq_ignore_ascii_case(&expected_format)
+    {
         return Err(TrustGrantError::SignatureProfileMismatch);
     }
 
@@ -968,6 +976,45 @@ mod tests {
             ensure_metadata_matches_document(&metadata, &doc, CanonicalizationProfile::Rfc8785);
 
         assert_eq!(result, Err(TrustGrantError::SignatureProfileMismatch));
+    }
+
+    #[test]
+    fn metadata_accepts_format_matching_algorithm_in_different_case() {
+        // The resolved algorithm is `Ed25519` (mixed case) while the profile
+        // format is the canonical `jcs+ed25519`. The format comparison must be
+        // case-insensitive, mirroring every other algorithm comparison in the
+        // crate — a case-only difference is not a profile mismatch.
+        let doc = parse_validated(MATCHING_DOC_JSON);
+        let authority = AuthorityId::new("https://issuer.example.com")
+            .unwrap_or_else(|error| panic!("authority id should be valid: {error}"));
+        let key_record = AuthorityKeyRecord::new(
+            "root-key-1",
+            "Ed25519",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+            Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+                .single()
+                .unwrap_or_else(|| panic!("valid timestamp")),
+        )
+        .unwrap_or_else(|e| panic!("authority key record should be valid: {e}"));
+        let profile = SignatureProfile::new("jcs+ed25519", "RFC8785")
+            .unwrap_or_else(|e| panic!("signature profile should be valid: {e}"));
+        let binding = ResolvedSignerBinding::new(authority, key_record, profile, None);
+
+        let metadata = VerificationMetadata::new(
+            test_verified_at(),
+            VerificationPosture::Online,
+            binding,
+            matching_ownership(),
+            VerifiedRevocationState::NonRevocable,
+        );
+
+        let result =
+            ensure_metadata_matches_document(&metadata, &doc, CanonicalizationProfile::Rfc8785);
+
+        assert!(result.is_ok());
     }
 
     #[test]

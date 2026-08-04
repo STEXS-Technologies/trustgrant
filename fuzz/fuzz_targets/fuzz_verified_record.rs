@@ -22,9 +22,11 @@ fn verifying_key() -> VerifyingKey {
 }
 
 /// Parses fuzzer bytes as a raw document, signs its canonical bytes with a
-/// real ed25519 keypair, and returns the validated document plus the canonical
-/// bytes that were signed.
-fn sign_and_validate(data: &[u8]) -> Option<(ValidatedTrustGrantDocument, Vec<u8>)> {
+/// real ed25519 keypair, and returns the original wire document, the validated
+/// document, and the canonical bytes that were signed.
+fn sign_and_validate(
+    data: &[u8],
+) -> Option<(ValidatedTrustGrantDocument, RawTrustGrantDocument, Vec<u8>)> {
     let json = std::str::from_utf8(data).ok()?;
     let mut raw = RawTrustGrantDocument::parse_json_str(json).ok()?;
     let canonical = canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785).ok()?;
@@ -32,12 +34,13 @@ fn sign_and_validate(data: &[u8]) -> Option<(ValidatedTrustGrantDocument, Vec<u8
     raw.signature = base64::engine::general_purpose::STANDARD
         .encode(signature.to_bytes())
         .into();
+    let wire = raw.clone();
     let validated = ValidatedTrustGrantDocument::try_from(raw).ok()?;
-    Some((validated, canonical.as_slice().to_vec()))
+    Some((validated, wire, canonical.as_slice().to_vec()))
 }
 
 fuzz_target!(|data: &[u8]| {
-    let Some((validated, canonical)) = sign_and_validate(data) else {
+    let Some((validated, wire, canonical)) = sign_and_validate(data) else {
         return;
     };
 
@@ -108,6 +111,7 @@ fuzz_target!(|data: &[u8]| {
 
     let record = match VerifiedTrustGrantRecord::from_with_integrity_key(
         &grant,
+        &wire,
         &canonical,
         INTEGRITY_KEY,
     ) {
@@ -116,21 +120,31 @@ fuzz_target!(|data: &[u8]| {
     };
 
     // Round-trip: serialize → deserialize → rehydrate → assert success.
-    let Ok(json) = serde_json::to_string(&record) else {
-        return;
+    // Asserted unconditionally so a regression that silently accepts a corrupt
+    // round-trip is always caught.
+    let json = match serde_json::to_string(&record) {
+        Ok(json) => json,
+        Err(_) => return,
     };
-    if let Ok(persisted) = serde_json::from_str::<VerifiedTrustGrantRecord>(&json)
-        && let Ok(rehydrated) = persisted.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
-    {
-        assert_eq!(rehydrated.lineage(), grant.lineage());
-        assert_eq!(
-            rehydrated.document().signature(),
-            grant.document().signature(),
-            "signature must survive the persistence round-trip"
-        );
-    }
+    let persisted = match serde_json::from_str::<VerifiedTrustGrantRecord>(&json) {
+        Ok(persisted) => persisted,
+        Err(_) => return,
+    };
+    let rehydrated = match persisted.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY) {
+        Ok(rehydrated) => rehydrated,
+        Err(error) => panic!("round-trip rehydration should succeed: {error}"),
+    };
+    assert_eq!(rehydrated.lineage(), grant.lineage());
+    assert_eq!(
+        rehydrated.document().signature(),
+        grant.document().signature(),
+        "signature must survive the persistence round-trip"
+    );
 
-    // Tamper variants: each must be hard-rejected on rehydration.
+    // Tamper variants (no MAC recomputation): each must be hard-rejected by
+    // the mandatory integrity HMAC. Tamperers that are a no-op for a given
+    // grant shape (e.g. revocation-status flipping for a non-revocable grant)
+    // are skipped rather than asserted.
     type Tamperer = fn(&mut serde_json::Value);
     let tamperers: [(&str, Tamperer); 4] = [
         ("document_field", flip_document_field),
@@ -142,15 +156,52 @@ fuzz_target!(|data: &[u8]| {
         let Ok(mut value) = serde_json::to_value(&record) else {
             return;
         };
+        let original = value.clone();
         tamper(&mut value);
-        if let Ok(tampered) = serde_json::from_value::<VerifiedTrustGrantRecord>(value) {
-            assert!(
-                tampered
-                    .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
-                    .is_err(),
-                "tampered record must be rejected"
-            );
+        if value == original {
+            continue;
         }
+        let Ok(tampered) = serde_json::from_value::<VerifiedTrustGrantRecord>(value) else {
+            return;
+        };
+        assert!(
+            tampered
+                .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
+                .is_err(),
+            "tampered record must be rejected"
+        );
+    }
+
+    // Key-holder tamper variants: recompute the MAC over the tampered payload
+    // so the tampered content reaches the wire/signature/document layers
+    // instead of only the HMAC check. A regression in the P0-A algorithm
+    // dispatch or the P1-C signature/wire bindings would be caught here.
+    let mac_tamperers: [(&str, Tamperer); 2] = [
+        ("document_field_mac", flip_document_field),
+        ("rename_algorithm_mac", rename_algorithm),
+    ];
+    for (_name, tamper) in mac_tamperers {
+        let Ok(mut value) = serde_json::to_value(&record) else {
+            return;
+        };
+        let original = value.clone();
+        tamper(&mut value);
+        if value == original {
+            continue;
+        }
+        let Ok(tampered) = serde_json::from_value::<VerifiedTrustGrantRecord>(value) else {
+            return;
+        };
+        let resealed = match tampered.with_recomputed_integrity_hmac(INTEGRITY_KEY) {
+            Ok(record) => record,
+            Err(_) => return,
+        };
+        assert!(
+            resealed
+                .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
+                .is_err(),
+            "MAC-recomputed tampered record must be rejected"
+        );
     }
 });
 
@@ -192,6 +243,10 @@ fn rename_algorithm(value: &mut serde_json::Value) {
 }
 
 fn flip_revocation_status(value: &mut serde_json::Value) {
+    // `VerifiedRevocationState::NonRevocable` serializes as the string
+    // `"non_revocable"`; only an object carrying a `checked` member can be
+    // flipped. For any other shape this is a deliberate no-op (the caller
+    // skips no-op tamperers).
     if let Some(checked) = value
         .as_object_mut()
         .and_then(|object| object.get_mut("metadata"))

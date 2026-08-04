@@ -116,6 +116,7 @@ fn run() -> Result<u64, RehydrateVerifiedRecordError> {
     let artifacts = pipeline.verify_raw_document(&raw, &verifier, metadata)?;
     let record = VerifiedTrustGrantRecord::from_with_integrity_key(
         artifacts.verified_grant(),
+        artifacts.wire_document(),
         artifacts.canonical_bytes().as_slice(),
         INTEGRITY_KEY,
     )?;

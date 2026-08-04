@@ -637,11 +637,14 @@ impl EvaluationRequest {
     /// In particular, the public mutation boundary
     /// [`EvaluationEngine::authorize_mutation`](crate::EvaluationEngine::authorize_mutation)
     /// rejects any mint request that carries a caller-supplied mint context
-    /// ([`crate::MutationAuthorizationError::UntrustedMintContext`]), and the
+    /// ([`crate::MutationAuthorizationError::UntrustedMintContext`]), the
     /// reference executor always OVERRIDES these counters with its own
-    /// authoritative state. Only the executor's internal
-    /// `with_runtime_mint_context` (crate-private) installs counters with
-    /// trusted provenance.
+    /// authoritative state, and the read-only
+    /// [`EvaluationEngine::evaluate`](crate::EvaluationEngine::evaluate)
+    /// path refuses any request that carries a mint context. Only
+    /// [`EvaluationRequest::with_runtime_mint_context`] installs counters with
+    /// trusted provenance (authoritative counters read from an executor's own
+    /// inventory store).
     #[doc(hidden)]
     #[must_use]
     pub const fn with_mint_context_for_testing(mut self, mint_context: MintContext) -> Self {
@@ -651,11 +654,59 @@ impl EvaluationRequest {
 
     /// Sets runtime mint counters for evaluation.
     ///
-    /// Called by [`AtomicInventoryExecutor`] to inject authoritative counters.
-    /// External callers must use
-    /// [`super::execution::AtomicInventoryExecutor::authorize_and_execute`] instead.
+    /// # Trust boundary
+    ///
+    /// This method is the sanctioned channel for an
+    /// [`AtomicInventoryExecutor`] implementation to inject authoritative
+    /// mint counters into a request. It MUST only be called from within an
+    /// executor boundary ([`crate::AtomicInventoryExecutor::authorize_and_execute`])
+    /// with the counters read from the adapter's OWN inventory store inside
+    /// the same transaction — never from a caller-supplied request path.
+    ///
+    /// The engine closes the bypass in every other direction:
+    ///
+    /// - the read-only [`crate::EvaluationEngine::evaluate`] path denies any
+    ///   request carrying a mint context
+    ///   ([`crate::EvaluationDenyReason::MutationRequiresExecutor`]);
+    /// - [`crate::EvaluationEngine::authorize_mutation`] rejects a mint
+    ///   request that carries a caller-supplied mint context
+    ///   ([`crate::MutationAuthorizationError::UntrustedMintContext`]);
+    /// - the reference executor always OVERRIDES any caller-supplied counters
+    ///   with its own authoritative state.
+    ///
+    /// So a caller who sets a mint context on a request cannot consume it
+    /// except through the executor boundary that re-asserts authoritative
+    /// counters. See [`crate::execution::AtomicInventoryExecutor`] for the
+    /// full adapter contract.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use trustgrant_evaluate::{EvaluationRequest, MintContext, RequestedCapability,
+    ///     RequestedOperation, ResourceBinding, ResourceContext, ResourceRef, TemplateRef};
+    /// use trustgrant_domain::AuthorityId;
+    /// use chrono::Utc;
+    ///
+    /// // Inside an AtomicInventoryExecutor::authorize_and_execute transaction:
+    /// let resource = ResourceContext::new("item").expect("valid resource type");
+    /// let request = EvaluationRequest::new(
+    ///     RequestedOperation::Capability(RequestedCapability::Mint),
+    ///     ResourceBinding::Mint(TemplateRef::new(
+    ///         AuthorityId::new("https://issuer.example.com").expect("valid origin"),
+    ///     )),
+    ///     AuthorityId::new("https://target.example.com").expect("valid target"),
+    ///     AuthorityId::new("https://audience.example.com").expect("valid audience"),
+    ///     resource,
+    ///     Utc::now(),
+    /// )
+    /// .expect("valid evaluation request")
+    /// // Counters below MUST come from the adapter's own inventory store.
+    /// .with_runtime_mint_context(MintContext::new(0, 0))
+    /// .verify_selectors();
+    /// # let _ = request;
+    /// ```
     #[must_use]
-    pub(crate) const fn with_runtime_mint_context(mut self, mint_context: MintContext) -> Self {
+    pub const fn with_runtime_mint_context(mut self, mint_context: MintContext) -> Self {
         self.mint_context = Some(mint_context);
         self
     }

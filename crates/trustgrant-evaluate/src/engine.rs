@@ -45,11 +45,21 @@ impl EvaluationEngine {
     ///
     /// # Mutation-shaped requests are rejected
     ///
-    /// This is the read-only evaluation path. A request that carries an intent
-    /// ID (a mutation request) is rejected with
-    /// [`EvaluationDenyReason::MutationRequiresExecutor`]: evaluating it here
-    /// would bypass the actor, envelope, evaluation-time, and mint-counter
-    /// enforcement that executors apply. Route mutation requests through
+    /// This is the read-only evaluation path. A request is mutation-shaped and
+    /// is rejected with [`EvaluationDenyReason::MutationRequiresExecutor`]
+    /// when it:
+    ///
+    /// - carries an intent ID (a mutation request);
+    /// - carries runtime mint counters ([`crate::MintContext`]) — only an
+    ///   executor boundary can attest their provenance, and this path never
+    ///   could;
+    /// - requests the `Mint` capability at all — minting is inherently
+    ///   state-changing, so the read-only path must never emit a mint
+    ///   authorization (see [`crate::RequestedCapability::Mint`]).
+    ///
+    /// Evaluating any of these here would bypass the actor, envelope,
+    /// evaluation-time, and mint-counter enforcement that executors apply.
+    /// Route mutation requests through
     /// [`crate::AtomicInventoryExecutor::authorize_and_execute`] or
     /// [`EvaluationEngine::authorize_mutation`] instead.
     #[must_use]
@@ -59,7 +69,13 @@ impl EvaluationEngine {
         request: &EvaluationRequest,
     ) -> EvaluationOutcome {
         let trustgrant_id = grant.lineage().trustgrant_id();
-        if request.intent_id().is_some() {
+        if request.intent_id().is_some()
+            || request.mint_context().is_some()
+            || matches!(
+                request.operation(),
+                RequestedOperation::Capability(RequestedCapability::Mint)
+            )
+        {
             tracing::debug!(
                 trustgrant_id = %trustgrant_id,
                 operation = ?request.operation(),
@@ -79,8 +95,9 @@ impl EvaluationEngine {
     /// Crate-internal evaluation entry for mutation requests that an executor
     /// boundary has already hardened (actor, envelope, evaluation-time
     /// re-stamp, and authoritative mint counters). Bypasses the public
-    /// [`evaluate`](Self::evaluate) intent guard, which must not evaluate
-    /// mutation-shaped requests outside the executor path.
+    /// [`evaluate`](Self::evaluate) guard, which must not evaluate
+    /// mutation-shaped requests (intent-carrying, mint-capability, or
+    /// mint-counter-carrying) outside the executor path.
     pub(crate) fn evaluate_authorized(
         self,
         grant: &VerifiedTrustGrant,
@@ -1503,7 +1520,7 @@ mod tests {
         assert!(recog_outcome.decision().is_allowed());
 
         // Mint should be denied
-        let mint_outcome = engine.evaluate(&grant, &mint_request());
+        let mint_outcome = engine.evaluate_authorized(&grant, &mint_request());
         assert_eq!(
             mint_outcome.decision().deny_reason(),
             Some(EvaluationDenyReason::Revoked)
@@ -1646,8 +1663,120 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_denies_mint_with_fabricated_counters() {
+        // P2-1 regression: the public read-only path must never ALLOW a mint
+        // decision from caller-asserted counters. A mint request without an
+        // intent that carries a fabricated `MintContext::new(0, 0)` against a
+        // max_total=1 grant must be denied — evaluating it here would bypass
+        // the executor's authoritative-counter injection and claim the
+        // grant is zero-consumed.
+        let grant = mint_grant_with_max_total(1);
+        let request = mint_request().with_runtime_mint_context(MintContext::new(0, 0));
+
+        let outcome = EvaluationEngine::new().evaluate(&grant, &request);
+
+        assert!(
+            !outcome.decision().is_allowed(),
+            "evaluate must not ALLOW a mint from fabricated counters: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "mint-shaped requests must be routed to the executor boundary"
+        );
+    }
+
+    #[test]
+    fn evaluate_denies_mint_request_even_without_counters() {
+        // Minting is inherently state-changing, so the read-only `evaluate`
+        // path refuses the Mint capability regardless of intent or counters.
+        let request = mint_request(); // verified selectors, no intent, no context
+        let outcome = EvaluationEngine::new().evaluate(&mint_grant(), &request);
+
+        assert!(
+            !outcome.decision().is_allowed(),
+            "evaluate must not ALLOW a mint request: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor)
+        );
+    }
+
+    #[test]
+    fn evaluate_denies_request_carrying_mint_context() {
+        // The F5 guard also refuses any request that carries runtime mint
+        // counters — even a non-mint operation — because only an executor
+        // boundary can attest their provenance.
+        let request = recognize_request().with_runtime_mint_context(MintContext::new(0, 0));
+
+        let outcome = EvaluationEngine::new().evaluate(&verified_grant(), &request);
+
+        assert!(
+            !outcome.decision().is_allowed(),
+            "evaluate must not consume caller-asserted counters: {outcome:?}"
+        );
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor)
+        );
+    }
+
+    fn mint_grant_with_max_total(max_total: u64) -> VerifiedTrustGrant {
+        // Same document as `mint_grant()` but with a configurable max_total.
+        let json = r#"{
+          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174010",
+          "version":0,
+          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174011",
+          "revision":1,
+          "supersedes":null,
+          "supersession_policy":"coexist",
+          "issuer_authority":"https://issuer.example.com",
+          "origin_authority":"https://issuer.example.com",
+          "active_owning_authority":"https://issuer.example.com",
+          "key_id":"root-key-1",
+          "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
+          "capabilities":{"recognize":false,"mint":true},
+          "default_audience_scope":null,
+          "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":false,"mint":true},"constraints":{"minting":{"max_total":__MAX_TOTAL__,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["create"],"deny":null}}}},
+          "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+          "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
+          "issued_at":"2026-04-07T12:00:00Z",
+          "signature":"base64-signature",
+          "issuer_principal":{"kind":"service","id":"issuer-worker"}
+        }"#
+        .replace("__MAX_TOTAL__", &max_total.to_string());
+
+        let raw = RawTrustGrantDocument::parse_json_str(&json).expect("raw document should parse");
+        let validated =
+            ValidatedTrustGrantDocument::try_from(raw).expect("validated document should succeed");
+        VerifiedTrustGrant::new(
+            validated,
+            VerificationMetadata::new(
+                fixed_timestamp(2026, 4, 7, 12, 0, 0),
+                VerificationPosture::Online,
+                signer_binding(),
+                ownership_record(),
+                VerifiedRevocationState::Checked(
+                    RevocationRecord::new(
+                        RevocationStatus::Active,
+                        RevocationSourceKind::Api,
+                        ProofFinality::Observed,
+                        fixed_timestamp(2026, 4, 7, 12, 0, 0),
+                        fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                    )
+                    .expect("revocation record should be valid"),
+                ),
+            ),
+        )
+    }
+
+    #[test]
     fn evaluation_denies_mint_without_runtime_mint_context() {
-        let outcome = EvaluationEngine::new().evaluate(&mint_grant(), &mint_request());
+        // Mint-constraint evaluation is exercised through the crate-internal
+        // `evaluate_authorized` entry (the executor path); the public
+        // `evaluate` path refuses mint-shaped requests outright.
+        let outcome = EvaluationEngine::new().evaluate_authorized(&mint_grant(), &mint_request());
 
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1690,8 +1819,8 @@ mod tests {
         .with_runtime_mint_context(MintContext::new(5, 0))
         .verify_selectors();
 
-        let outcome =
-            EvaluationEngine::new().evaluate(&mint_grant_without_principal_scope(), &request);
+        let outcome = EvaluationEngine::new()
+            .evaluate_authorized(&mint_grant_without_principal_scope(), &request);
 
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1702,7 +1831,7 @@ mod tests {
     #[test]
     fn evaluation_denies_mint_when_total_limit_is_reached() {
         let request = mint_request().with_runtime_mint_context(MintContext::new(10, 0));
-        let outcome = EvaluationEngine::new().evaluate(&mint_grant(), &request);
+        let outcome = EvaluationEngine::new().evaluate_authorized(&mint_grant(), &request);
 
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1713,7 +1842,7 @@ mod tests {
     #[test]
     fn evaluation_denies_mint_when_per_user_limit_is_reached() {
         let request = mint_request().with_runtime_mint_context(MintContext::new(2, 1));
-        let outcome = EvaluationEngine::new().evaluate(&mint_grant(), &request);
+        let outcome = EvaluationEngine::new().evaluate_authorized(&mint_grant(), &request);
 
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -1724,7 +1853,7 @@ mod tests {
     #[test]
     fn evaluation_allows_mint_when_constraints_are_respected() {
         let request = mint_request().with_runtime_mint_context(MintContext::new(9, 0));
-        let outcome = EvaluationEngine::new().evaluate(&mint_grant(), &request);
+        let outcome = EvaluationEngine::new().evaluate_authorized(&mint_grant(), &request);
 
         assert!(outcome.decision().is_allowed());
     }
@@ -1734,7 +1863,8 @@ mod tests {
         // v0 compat mode is removed for mint — operations must be explicit.
         // Grant with mint=true but operations=null → mint denied.
         let request = mint_request().with_runtime_mint_context(MintContext::new(9, 0));
-        let outcome = EvaluationEngine::new().evaluate(&mint_grant_without_operations(), &request);
+        let outcome =
+            EvaluationEngine::new().evaluate_authorized(&mint_grant_without_operations(), &request);
 
         assert_eq!(
             outcome.decision().deny_reason(),
@@ -3712,7 +3842,7 @@ mod tests {
         let engine = EvaluationEngine::new();
         let grant = mint_grant_with_explicit_create();
         let request = mint_request(); // No .with_runtime_mint_context()
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = engine.evaluate_authorized(&grant, &request);
 
         assert!(
             outcome.decision().is_allowed(),
@@ -4138,7 +4268,7 @@ mod tests {
         let grant = mint_grant_without_constraints();
         let request = mint_request(); // No .with_runtime_mint_context()
 
-        let outcome = engine.evaluate(&grant, &request);
+        let outcome = engine.evaluate_authorized(&grant, &request);
 
         assert!(
             outcome.decision().is_allowed(),

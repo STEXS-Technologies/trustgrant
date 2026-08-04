@@ -19,9 +19,10 @@ use trustgrant_discovery::{
 use trustgrant_document::raw::{InteroperabilityProfile, PostRevocationEffect};
 use trustgrant_document::validated::{ValidatedTypeCapabilities, ValidatedTypeConstraints};
 use trustgrant_document::{
-    ValidatedAudienceEntry, ValidatedCapabilities, ValidatedMintingConstraints,
-    ValidatedOperationScope, ValidatedPrincipal, ValidatedResourceType, ValidatedRevocation,
-    ValidatedScope, ValidatedSelector, ValidatedTimeWindow,
+    RawTrustGrantDocument, ValidatedAudienceEntry, ValidatedCapabilities,
+    ValidatedMintingConstraints, ValidatedOperationScope, ValidatedPrincipal,
+    ValidatedResourceType, ValidatedRevocation, ValidatedScope, ValidatedSelector,
+    ValidatedTimeWindow, ValidatedTrustGrantDocument,
 };
 use trustgrant_domain::{
     AuthorityId, GrantLineage, GrantRevision, GrantSeriesId, KeyId, OperationName,
@@ -41,10 +42,12 @@ use trustgrant_revocation::VerifiedRevocationState;
 use super::consistency::{canonical_profile_for_rehydrate, ensure_verified_grant_consistent};
 use super::verified_grant::NormalizedTrustGrantDocumentParts;
 use super::{
-    NormalizedTrustGrantDocument, VerificationMetadata, VerificationPosture, VerifiedTrustGrant,
+    CanonicalizationProfile, NormalizedTrustGrantDocument, VerificationMetadata,
+    VerificationPosture, VerifiedTrustGrant,
 };
+use crate::canonicalize::canonicalize_trustgrant;
 
-const VERIFIED_TRUSTGRANT_RECORD_VERSION: u16 = 4;
+const VERIFIED_TRUSTGRANT_RECORD_VERSION: u16 = 5;
 
 /// Tolerant standard-base64 decoder that accepts both padded and unpadded
 /// input (JOSE/JWK interop).
@@ -57,10 +60,11 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// A persisted, rehydratable verified TrustGrant record.
 ///
-/// The record stores the normalized document (including the original wire
-/// `signature`), the verification metadata, the original canonical signable
-/// bytes, and an HMAC-SHA-256 over the full persisted payload
-/// (document + metadata + canonical bytes + signature).
+/// The record stores the original wire document, the normalized document
+/// (including the original wire `signature`), the verification metadata, the
+/// original canonical signable bytes, and an HMAC-SHA-256 over the full
+/// persisted payload (wire document + normalized document + metadata +
+/// canonical bytes + signature).
 ///
 /// Integrity on rehydration (every rehydration path is keyed):
 /// - The HMAC-SHA-256 is **mandatory**: a record without a valid MAC is
@@ -69,6 +73,16 @@ type HmacSha256 = Hmac<Sha256>;
 ///   who can rewrite storage cannot recompute it — document fields, metadata
 ///   (revocation status, signer binding, posture, verified_at, ...) and the
 ///   canonical bytes are all bound by the MAC.
+/// - The stored **wire document is bound to the canonical bytes**: rehydration
+///   re-canonicalizes the wire document and requires byte equality with the
+///   stored canonical bytes before any signature work. A record that pairs a
+///   document with canonical/signature material from a different grant is
+///   rejected, and a key-holder who recomputes the MAC cannot swap the signed
+///   content.
+/// - The **normalized document must be the faithful normalization of the wire
+///   document**: rehydration re-validates the wire document and requires the
+///   stored normalized document to match it exactly, so the rehydrated grant
+///   always reflects the signed wire content.
 /// - The ed25519 signature is cryptographically re-verified over the **stored
 ///   original canonical bytes** (the exact bytes signed at verification time)
 ///   against the stored public key. Only `ed25519` is supported; any other
@@ -77,21 +91,21 @@ type HmacSha256 = Hmac<Sha256>;
 ///   authority normalization as first-pass validation, so the persisted and
 ///   wire paths cannot diverge.
 ///
-/// # Breaking changes from record format v3
+/// # Breaking changes from record format v4
 ///
-/// - The unkeyed `From<&VerifiedTrustGrant>` / `try_to_verified_grant()` /
-///   `try_into_verified_grant()` APIs were removed: integrity checking is now
-///   mandatory, so records can only be created and rehydrated through
-///   [`VerifiedTrustGrantRecord::from_with_integrity_key`] and
-///   [`VerifiedTrustGrantRecord::try_to_verified_grant_with_integrity_key`].
-/// - `from_with_integrity_key` now takes the original canonical bytes (as
-///   produced by the verification pipeline) in addition to the integrity key.
-/// - Record version bumped to 4; older versions are rejected explicitly with
+/// - A `wire_document` member carrying the original signed wire document was
+///   added and is bound to the stored canonical bytes on rehydration. The
+///   integrity HMAC now covers the wire document as well.
+/// - Record version bumped to 5; older versions are rejected explicitly with
 ///   [`TrustGrantError::UnsupportedPersistedVerifiedGrantRecordVersion`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedTrustGrantRecord {
     record_version: u16,
+    /// The original wire document that was verified. Persisted so rehydration
+    /// can re-canonicalize it and bind the signed content to the stored
+    /// canonical bytes and signature.
+    wire_document: RawTrustGrantDocument,
     document: NormalizedTrustGrantDocumentRecord,
     metadata: VerificationMetadataRecord,
     /// Base64-encoded original canonical signable bytes that the stored
@@ -99,19 +113,21 @@ pub struct VerifiedTrustGrantRecord {
     /// stored signature on rehydration.
     #[serde(default)]
     canonical_bytes: String,
-    /// Hex-encoded HMAC-SHA-256 over the full persisted payload (document,
-    /// metadata, canonical bytes, and signature) keyed by a secret held
-    /// outside the record. Mandatory — never empty on a valid record.
+    /// Hex-encoded HMAC-SHA-256 over the full persisted payload (wire
+    /// document, normalized document, metadata, canonical bytes, and
+    /// signature) keyed by a secret held outside the record. Mandatory —
+    /// never empty on a valid record.
     #[serde(default)]
     integrity_hmac: String,
 }
 
 impl VerifiedTrustGrantRecord {
     /// Creates a rehydratable record protected by a keyed HMAC-SHA-256 over
-    /// the full persisted payload (document + metadata + canonical bytes +
-    /// signature).
+    /// the full persisted payload (wire document + normalized document +
+    /// metadata + canonical bytes + signature).
     ///
-    /// `canonical_bytes` must be the exact signable bytes produced at
+    /// `wire_document` must be the original wire document that was verified,
+    /// and `canonical_bytes` must be the exact signable bytes produced at
     /// verification time (e.g. from
     /// [`VerificationArtifacts::canonical_bytes`](crate::VerificationArtifacts::canonical_bytes)).
     /// The caller owns `integrity_key`; it must be retained outside the record
@@ -124,6 +140,7 @@ impl VerifiedTrustGrantRecord {
     /// `canonical_bytes` is empty or `integrity_key` is empty.
     pub fn from_with_integrity_key(
         verified: &VerifiedTrustGrant,
+        wire_document: &RawTrustGrantDocument,
         canonical_bytes: &[u8],
         integrity_key: &[u8],
     ) -> Result<Self, TrustGrantError> {
@@ -140,6 +157,7 @@ impl VerifiedTrustGrantRecord {
 
         let record = Self {
             record_version: VERIFIED_TRUSTGRANT_RECORD_VERSION,
+            wire_document: wire_document.clone(),
             document: NormalizedTrustGrantDocumentRecord::from(verified.document()),
             metadata: VerificationMetadataRecord::from(verified.metadata()),
             canonical_bytes: base64::engine::general_purpose::STANDARD.encode(canonical_bytes),
@@ -153,9 +171,10 @@ impl VerifiedTrustGrantRecord {
     }
 
     /// Rehydrates one verified TrustGrant, verifying the keyed HMAC over the
-    /// full persisted payload (document + metadata + canonical bytes +
-    /// signature) and re-verifying the stored ed25519 signature over the
-    /// stored canonical bytes.
+    /// full persisted payload (wire document + document + metadata + canonical
+    /// bytes + signature), binding the wire document to the stored canonical
+    /// bytes and the stored normalized document, and re-verifying the stored
+    /// ed25519 signature over the stored canonical bytes.
     ///
     /// The stored `integrity_hmac` is mandatory and must match the HMAC
     /// recomputed with `integrity_key`, otherwise the record is rejected
@@ -166,9 +185,10 @@ impl VerifiedTrustGrantRecord {
     ///
     /// Returns [`TrustGrantError`] when the persisted record cannot be
     /// converted back into normalized verified state, when the record version
-    /// is unsupported, when the keyed HMAC is missing or does not match, or
-    /// when the stored signature does not verify over the stored canonical
-    /// bytes.
+    /// is unsupported, when the keyed HMAC is missing or does not match, when
+    /// the wire document does not re-canonicalize to the stored canonical
+    /// bytes or does not normalize to the stored document, or when the stored
+    /// signature does not verify over the stored canonical bytes.
     pub fn try_to_verified_grant_with_integrity_key(
         &self,
         integrity_key: &[u8],
@@ -185,6 +205,41 @@ impl VerifiedTrustGrantRecord {
         // keyed MAC before touching attacker-controlled document/metadata.
         self.verify_integrity_hmac(integrity_key)?;
 
+        let stored_canonical_bytes = TOLERANT_STANDARD_BASE64
+            .decode(&self.canonical_bytes)
+            .map_err(|_error| {
+                TrustGrantError::InvalidPersistedVerifiedGrantRecord("canonical_bytes")
+            })?;
+
+        // v5 document binding: the persisted wire document must re-canonicalize
+        // to the stored canonical bytes exactly, otherwise the record pairs a
+        // document with canonical/signature material from a different grant.
+        let recomputed_canonical =
+            canonicalize_trustgrant(&self.wire_document, CanonicalizationProfile::Rfc8785)
+                .map_err(|_error| {
+                    TrustGrantError::InvalidPersistedVerifiedGrantRecord("wire_document")
+                })?;
+        if recomputed_canonical.as_slice() != stored_canonical_bytes.as_slice() {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document",
+            ));
+        }
+
+        // The normalized document must be the faithful normalization of the
+        // wire document. A key holder who recomputes the HMAC cannot swap the
+        // normalized document without breaking this equality.
+        let validated_from_wire = ValidatedTrustGrantDocument::try_from(self.wire_document.clone())
+            .map_err(|_error| {
+                TrustGrantError::InvalidPersistedVerifiedGrantRecord("wire_document")
+            })?;
+        let wire_derived_document =
+            NormalizedTrustGrantDocumentRecord::from(&validated_from_wire.into());
+        if wire_derived_document != self.document {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document",
+            ));
+        }
+
         let verified_grant = VerifiedTrustGrant::new(
             self.document.try_to_normalized_document()?,
             self.metadata.clone().try_into_metadata()?,
@@ -195,12 +250,11 @@ impl VerifiedTrustGrantRecord {
             canonical_profile_for_rehydrate(verified_grant.metadata().posture()),
         )?;
 
-        let canonical_bytes = TOLERANT_STANDARD_BASE64
-            .decode(&self.canonical_bytes)
-            .map_err(|_error| {
-                TrustGrantError::InvalidPersistedVerifiedGrantRecord("canonical_bytes")
-            })?;
-        verify_persisted_signature(&verified_grant, &self.document.signature, &canonical_bytes)?;
+        verify_persisted_signature(
+            &verified_grant,
+            &self.document.signature,
+            &stored_canonical_bytes,
+        )?;
 
         Ok(verified_grant)
     }
@@ -233,8 +287,10 @@ impl VerifiedTrustGrantRecord {
     /// Length-prefixing keeps the concatenation unambiguous.
     fn integrity_payload(&self) -> Vec<u8> {
         let mut payload = Vec::new();
+        let wire_document_bytes = serde_json::to_vec(&self.wire_document).unwrap_or_default();
         let document_bytes = serde_json::to_vec(&self.document).unwrap_or_default();
         let metadata_bytes = serde_json::to_vec(&self.metadata).unwrap_or_default();
+        extend_length_prefixed(&mut payload, &wire_document_bytes);
         extend_length_prefixed(&mut payload, &document_bytes);
         extend_length_prefixed(&mut payload, &metadata_bytes);
         extend_length_prefixed(&mut payload, self.canonical_bytes.as_bytes());
@@ -248,6 +304,29 @@ impl VerifiedTrustGrantRecord {
         })?;
         mac.update(&self.integrity_payload());
         Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+
+    /// Re-seals this record with a freshly recomputed integrity HMAC over the
+    /// current payload.
+    ///
+    /// Intended for key-holding callers that legitimately update a record
+    /// (e.g. refresh verification metadata). Re-sealing does not weaken the
+    /// downstream bindings: the wire document is still re-canonicalized
+    /// against the canonical bytes and the stored signature is re-verified on
+    /// rehydration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError::InvalidPersistedVerifiedGrantRecord`] when
+    /// `integrity_key` is not usable.
+    pub fn with_recomputed_integrity_hmac(
+        &self,
+        integrity_key: &[u8],
+    ) -> Result<Self, TrustGrantError> {
+        Ok(Self {
+            integrity_hmac: self.compute_integrity_hmac(integrity_key)?,
+            ..self.clone()
+        })
     }
 }
 
@@ -561,12 +640,21 @@ impl SelectorRecord {
         let kind = SelectorKind::new(self.kind.clone())?;
 
         // Authority-kind selectors (the built-in `authority` classification
-        // and its `authority_id` alias) have their values/expressions
-        // case-normalized through `AuthorityId`, exactly like first-pass
-        // validation — so an uppercase deny value cannot silently bypass (or
-        // an allow go dead) and the persisted path cannot diverge from the
-        // wire path.
-        let (values, expressions) = if is_authority_selector_kind(&kind) {
+        // and its `authority_id` alias, recognized case-insensitively) have
+        // their values/expressions case-normalized through `AuthorityId`,
+        // exactly like first-pass validation — so an uppercase deny value
+        // cannot silently bypass (or an allow go dead) and the persisted path
+        // cannot diverge from the wire path. Every authority-kind spelling is
+        // canonicalized to the built-in `authority` classification, matching
+        // `validate_selector` in first-pass validation.
+        let is_authority_kind = is_authority_selector_kind(&kind);
+        let kind = if is_authority_kind {
+            SelectorKind::new("authority")?
+        } else {
+            kind
+        };
+
+        let (values, expressions) = if is_authority_kind {
             (
                 normalize_authority_selector_values_persisted(&self.values)?,
                 normalize_authority_selector_expressions_persisted(&self.expressions)?,
@@ -597,9 +685,10 @@ impl SelectorRecord {
 }
 
 /// True when a selector kind is the built-in `authority` classification or the
-/// `authority_id` alias the evaluator registers in requests.
+/// `authority_id` alias the evaluator registers in requests. The alias is
+/// recognized case-insensitively, matching first-pass validation.
 fn is_authority_selector_kind(kind: &SelectorKind) -> bool {
-    kind.kind_index() == Some(0) || kind.as_str() == "authority_id"
+    kind.kind_index() == Some(0) || kind.as_str().eq_ignore_ascii_case("authority_id")
 }
 
 /// Normalizes authority-kind selector values through [`AuthorityId`],
@@ -633,10 +722,19 @@ fn normalize_authority_selector_values_persisted(
     Ok(normalized)
 }
 
-/// Normalizes authority-kind expression arguments through [`AuthorityId`] so
-/// that e.g. `equals("HTTPS://X")` matches the lowercased request value.
-/// Arguments that are not parseable as an authority identifier are kept
-/// verbatim.
+/// Normalizes authority-kind expression arguments to the exact form first-pass
+/// validation produces, so the persisted path cannot diverge from the wire
+/// path:
+///
+/// - Arguments that are a complete authority identifier are normalized
+///   through [`AuthorityId`] (scheme and, for http(s), host lowercased).
+/// - URL-prefix-shaped pattern arguments (containing `://`) have their scheme
+///   and, for http(s), host lowercased; the remainder keeps its case.
+/// - Scheme-less pattern arguments are case-folded entirely.
+///
+/// Mirrors `normalize_authority_expression_argument` from first-pass
+/// validation; each normalized argument is bounded by
+/// [`MAX_SELECTOR_VALUE_BYTES`].
 fn normalize_authority_selector_expressions_persisted(
     expressions: &[String],
 ) -> Result<Vec<SelectorExpression>, TrustGrantError> {
@@ -646,23 +744,58 @@ fn normalize_authority_selector_expressions_persisted(
         MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR,
     )?;
 
-    let mut parsed = Vec::with_capacity(expressions.len());
+    let mut normalized = Vec::with_capacity(expressions.len());
     for expression in expressions {
         let expression = normalize_persisted_non_empty_string(
             "selector.expression",
             expression,
             Some(MAX_SELECTOR_EXPRESSION_BYTES),
         )?;
-        parsed.push(SelectorExpression::parse(&expression)?);
+        let parsed = SelectorExpression::parse(&expression)?;
+        let argument = normalize_authority_expression_argument_persisted(parsed.argument());
+        ensure_string_limit(
+            "selector.expression.argument",
+            &argument,
+            MAX_SELECTOR_VALUE_BYTES,
+        )?;
+        normalized.push(parsed.with_argument(argument));
     }
 
-    Ok(parsed
-        .into_iter()
-        .map(|expression| match AuthorityId::new(expression.argument()) {
-            Ok(authority) => expression.with_argument(authority.as_str().to_owned()),
-            Err(_error) => expression,
-        })
-        .collect())
+    Ok(normalized)
+}
+
+/// Case-normalizes one authority-kind expression argument to the form the
+/// evaluator compares against. Mirrors first-pass validation exactly.
+fn normalize_authority_expression_argument_persisted(argument: &str) -> String {
+    if let Ok(authority) = AuthorityId::new(argument) {
+        return authority.as_str().to_owned();
+    }
+
+    // URL-prefix-shaped pattern: lowercase the scheme and, for http(s), the
+    // host; keep the remainder (path, query, fragment) intact so case-sensitive
+    // parts of the request value still match.
+    if let Some(prefix_end) = argument.find("://") {
+        let scheme = &argument[..prefix_end];
+        let after_scheme = argument[prefix_end..]
+            .strip_prefix("://")
+            .unwrap_or_default();
+        let host_end = after_scheme
+            .find(['/', '?', '#'])
+            .unwrap_or(after_scheme.len());
+        let (host, tail) = after_scheme.split_at(host_end);
+        let scheme_lower = scheme.to_lowercase();
+        let host_lower = if scheme_lower == "https" || scheme_lower == "http" {
+            host.to_lowercase()
+        } else {
+            host.to_owned()
+        };
+        return format!("{scheme_lower}://{host_lower}{tail}");
+    }
+
+    // Scheme-less pattern argument: case-fold entirely, matching the
+    // host-lowercased request value (e.g. `contains("EVIL")` matches
+    // `https://evil.example.com`).
+    argument.to_lowercase()
 }
 
 impl From<&ValidatedSelector> for SelectorRecord {
@@ -1319,8 +1452,9 @@ mod tests {
     }
 
     /// Builds a verified grant whose document is signed with a real ed25519
-    /// keypair, plus the canonical bytes that were signed.
-    fn verified_grant() -> (VerifiedTrustGrant, Vec<u8>) {
+    /// keypair, plus the original wire document and the canonical bytes that
+    /// were signed.
+    fn verified_grant() -> (VerifiedTrustGrant, RawTrustGrantDocument, Vec<u8>) {
         let json = r#"{
             "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
             "version":0,
@@ -1343,6 +1477,7 @@ mod tests {
         let mut raw = RawTrustGrantDocument::parse_json_str(json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
         let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
         let validated = ValidatedTrustGrantDocument::try_from(raw)
             .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
         let grant = VerifiedTrustGrant::new(
@@ -1354,14 +1489,19 @@ mod tests {
                 "jcs+ed25519",
             ),
         );
-        (grant, canonical)
+        (grant, wire, canonical)
     }
 
     /// Builds a keyed record from the standard verified-grant fixture.
     fn keyed_record() -> VerifiedTrustGrantRecord {
-        let (verified, canonical) = verified_grant();
-        VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &canonical, INTEGRITY_KEY)
-            .unwrap_or_else(|error| panic!("record should construct: {error}"))
+        let (verified, wire, canonical) = verified_grant();
+        VerifiedTrustGrantRecord::from_with_integrity_key(
+            &verified,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"))
     }
 
     /// Serializes a keyed record, tampers a persisted field, and asserts that
@@ -1435,10 +1575,14 @@ mod tests {
 
     #[test]
     fn verified_grant_record_roundtrips() {
-        let (verified, canonical) = verified_grant();
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let (verified, wire, canonical) = verified_grant();
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &verified,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
         let reparsed = record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
             .unwrap_or_else(|error| panic!("record should roundtrip: {error}"));
@@ -1474,10 +1618,14 @@ mod tests {
 
     #[test]
     fn verified_record_keyed_rehydration_succeeds_with_correct_key() {
-        let (verified, canonical) = verified_grant();
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let (verified, wire, canonical) = verified_grant();
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &verified,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
 
         let rehydrated = record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -1516,6 +1664,7 @@ mod tests {
         let mut raw = RawTrustGrantDocument::parse_json_str(json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
         let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
         let validated = ValidatedTrustGrantDocument::try_from(raw)
             .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
         let grant = VerifiedTrustGrant::new(
@@ -1528,9 +1677,13 @@ mod tests {
             ),
         );
 
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&grant, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
         assert_eq!(
             record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
@@ -1565,6 +1718,7 @@ mod tests {
         let mut raw = RawTrustGrantDocument::parse_json_str(json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
         let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
         let validated = ValidatedTrustGrantDocument::try_from(raw)
             .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
         let grant = VerifiedTrustGrant::new(
@@ -1576,9 +1730,13 @@ mod tests {
                 "jcs+Ed25519",
             ),
         );
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&grant, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
         record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
             .unwrap_or_else(|error| panic!("mixed-case ed25519 should rehydrate: {error}"));
@@ -1647,7 +1805,8 @@ mod tests {
     #[test]
     fn verified_record_keyed_rejects_tampered_canonical_bytes() {
         // Tampering with the stored canonical bytes (with a recomputed HMAC)
-        // must fail the signature re-verification.
+        // breaks the v5 wire binding: the wire document no longer
+        // re-canonicalizes to the stored canonical bytes.
         let mut json = serde_json::to_value(keyed_record())
             .unwrap_or_else(|error| panic!("record should serialize: {error}"));
         let object = json
@@ -1673,17 +1832,159 @@ mod tests {
         assert_eq!(
             tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
-                "signature"
+                "wire_document"
+            ))
+        );
+    }
+
+    // ── P1: the signed document content must be bound to the signature ─
+
+    #[test]
+    fn verified_record_rejects_keyholder_tampered_normalized_document() {
+        // A key holder who recomputes the HMAC over a record whose normalized
+        // document no longer matches the signed wire content must be rejected
+        // at the wire-document binding.
+        let record = tampered_document_record(|document| {
+            let capabilities = document
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("capabilities should serialize to object"));
+            capabilities.insert("mint".to_owned(), Value::Bool(true));
+        });
+
+        assert_eq!(
+            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document"
+            ))
+        );
+    }
+
+    #[test]
+    fn verified_record_rejects_tampered_wire_document() {
+        // Tampering the persisted wire document (with a recomputed HMAC) must
+        // be rejected: it no longer re-canonicalizes to the stored canonical
+        // bytes.
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        {
+            let wire = json
+                .get_mut("wire_document")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("wire_document should serialize to object"));
+            let capabilities = wire
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("capabilities should serialize to object"));
+            capabilities.insert("mint".to_owned(), Value::Bool(true));
+        }
+
+        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+        tampered.integrity_hmac = tampered
+            .compute_integrity_hmac(INTEGRITY_KEY)
+            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document"
+            ))
+        );
+    }
+
+    #[test]
+    fn verified_record_rejects_cross_document_canonical_bytes() {
+        // Storing one document while supplying canonical bytes + signature
+        // from a different signed document must be rejected: the wire
+        // document no longer re-canonicalizes to the stored canonical bytes.
+        let uppercase_json = r#"{
+            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "version":0,
+            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "revision":1,
+            "supersedes":null,
+            "supersession_policy":"coexist",
+            "issuer_authority":"HTTPS://ISSUER.EXAMPLE.COM",
+            "origin_authority":"HTTPS://ISSUER.EXAMPLE.COM",
+            "active_owning_authority":"HTTPS://ISSUER.EXAMPLE.COM",
+            "key_id":"root-key-1",
+            "target_scope":{"all":true,"allow":null,"deny":null},
+            "capabilities":{"recognize":true,"mint":false},
+            "default_audience_scope":null,
+            "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
+            "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
+            "issued_at":"2026-04-07T12:00:00Z",
+            "signature":"placeholder"
+        }"#;
+        let raw_b = RawTrustGrantDocument::parse_json_str(uppercase_json)
+            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+        let canonical_b = canonicalize_trustgrant(&raw_b, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
+
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        json.as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"))
+            .insert(
+                "canonical_bytes".to_owned(),
+                Value::String(
+                    base64::engine::general_purpose::STANDARD.encode(canonical_b.as_slice()),
+                ),
+            );
+
+        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+        tampered.integrity_hmac = tampered
+            .compute_integrity_hmac(INTEGRITY_KEY)
+            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document"
             ))
         );
     }
 
     #[test]
     fn verified_record_rejects_tampered_document_signature() {
-        assert_keyed_rejects_tampered_field_with_valid_hmac(
-            &["document", "signature"],
+        // A key holder who swaps BOTH the normalized document's signature and
+        // the wire document's signature (recomputing the MAC) still cannot
+        // bypass the cryptographic re-verification of the stored signature.
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        let object = json
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"));
+        let wire = object
+            .get_mut("wire_document")
+            .and_then(Value::as_object_mut)
+            .unwrap_or_else(|| panic!("wire_document should serialize to object"));
+        wire.insert(
+            "signature".to_owned(),
             Value::String("tampered-signature-value".to_owned()),
-            TrustGrantError::InvalidPersistedVerifiedGrantRecord("signature"),
+        );
+        let document = object
+            .get_mut("document")
+            .and_then(Value::as_object_mut)
+            .unwrap_or_else(|| panic!("document should serialize to object"));
+        document.insert(
+            "signature".to_owned(),
+            Value::String("tampered-signature-value".to_owned()),
+        );
+
+        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+        tampered.integrity_hmac = tampered
+            .compute_integrity_hmac(INTEGRITY_KEY)
+            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "signature"
+            ))
         );
     }
 
@@ -1700,9 +2001,9 @@ mod tests {
 
     #[test]
     fn verified_record_constructor_rejects_empty_canonical_bytes() {
-        let (verified, _canonical) = verified_grant();
+        let (verified, wire, _canonical) = verified_grant();
         assert_eq!(
-            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &[], INTEGRITY_KEY),
+            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &wire, &[], INTEGRITY_KEY),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
                 "canonical_bytes"
             ))
@@ -1711,48 +2012,37 @@ mod tests {
 
     #[test]
     fn verified_record_constructor_rejects_empty_integrity_key() {
-        let (verified, canonical) = verified_grant();
+        let (verified, wire, canonical) = verified_grant();
         assert_eq!(
-            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &canonical, &[]),
+            VerifiedTrustGrantRecord::from_with_integrity_key(&verified, &wire, &canonical, &[]),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
                 "integrity_hmac"
             ))
         );
     }
 
-    // ── downstream validation (with a valid HMAC) ─────────────────────
+    // ── downstream validation (normalized-document layer) ──────────────
 
     #[test]
     fn verified_record_rejects_excessive_resource_scope() {
-        let record = keyed_record();
-        let mut json = serde_json::to_value(&record)
-            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-        let document = json
-            .get_mut("document")
-            .and_then(Value::as_object_mut)
-            .unwrap_or_else(|| panic!("document should serialize to object"));
-        let resource_scope = document
-            .get_mut("resource_scope")
-            .and_then(Value::as_object_mut)
-            .unwrap_or_else(|| panic!("resource scope should serialize to object"));
-        let resource_record = resource_scope
-            .values()
-            .next()
-            .cloned()
-            .unwrap_or_else(|| panic!("fixture should contain one resource type"));
+        let result = document_validation_result(|document| {
+            let resource_scope = document
+                .get_mut("resource_scope")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("resource scope should serialize to object"));
+            let resource_record = resource_scope
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| panic!("fixture should contain one resource type"));
 
-        for index in 0..=MAX_RESOURCE_TYPES {
-            resource_scope.insert(format!("item_{index}"), resource_record.clone());
-        }
-
-        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
-            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
-        tampered.integrity_hmac = tampered
-            .compute_integrity_hmac(INTEGRITY_KEY)
-            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+            for index in 0..=MAX_RESOURCE_TYPES {
+                resource_scope.insert(format!("item_{index}"), resource_record.clone());
+            }
+        });
 
         assert_eq!(
-            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.resource_scope",
                 max_items: MAX_RESOURCE_TYPES,
@@ -1762,38 +2052,27 @@ mod tests {
 
     #[test]
     fn verified_record_rejects_excessive_scope_selectors() {
-        let record = keyed_record();
-        let mut json = serde_json::to_value(&record)
-            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-        let document = json
-            .get_mut("document")
-            .and_then(Value::as_object_mut)
-            .unwrap_or_else(|| panic!("document should serialize to object"));
-        let target_scope = document
-            .get_mut("target_scope")
-            .and_then(Value::as_object_mut)
-            .unwrap_or_else(|| panic!("target scope should serialize to object"));
-        let allow = target_scope
-            .get_mut("allow")
-            .and_then(Value::as_array_mut)
-            .unwrap_or_else(|| panic!("allow selectors should serialize to array"));
-        let selector = allow
-            .first()
-            .cloned()
-            .unwrap_or_else(|| panic!("fixture should contain one selector"));
+        let result = document_validation_result(|document| {
+            let target_scope = document
+                .get_mut("target_scope")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("target scope should serialize to object"));
+            let allow = target_scope
+                .get_mut("allow")
+                .and_then(Value::as_array_mut)
+                .unwrap_or_else(|| panic!("allow selectors should serialize to array"));
+            let selector = allow
+                .first()
+                .cloned()
+                .unwrap_or_else(|| panic!("fixture should contain one selector"));
 
-        for _ in 0..MAX_SELECTORS_PER_SCOPE {
-            allow.push(selector.clone());
-        }
-
-        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
-            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
-        tampered.integrity_hmac = tampered
-            .compute_integrity_hmac(INTEGRITY_KEY)
-            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+            for _ in 0..MAX_SELECTORS_PER_SCOPE {
+                allow.push(selector.clone());
+            }
+        });
 
         assert_eq!(
-            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.scope.allow",
                 max_items: MAX_SELECTORS_PER_SCOPE,
@@ -1833,10 +2112,60 @@ mod tests {
 
     #[test]
     fn verified_record_rejects_tampered_key_id() {
-        assert_keyed_rejects_tampered_field_with_valid_hmac(
-            &["document", "key_id"],
-            Value::String("tampered-key".to_owned()),
-            TrustGrantError::KeyIdMismatch,
+        // A key holder who swaps the key id in BOTH the wire document and the
+        // normalized document (recomputing the canonical bytes and the MAC)
+        // still cannot pass the metadata-consistency check.
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        {
+            let object = json
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("record should serialize to object"));
+            let wire = object
+                .get_mut("wire_document")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("wire_document should serialize to object"));
+            wire.insert(
+                "key_id".to_owned(),
+                Value::String("tampered-key".to_owned()),
+            );
+            let document = object
+                .get_mut("document")
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("document should serialize to object"));
+            document.insert(
+                "key_id".to_owned(),
+                Value::String("tampered-key".to_owned()),
+            );
+        }
+        // Recompute the canonical bytes from the tampered wire so the record
+        // stays internally consistent and reaches the metadata checks.
+        let tampered_wire = serde_json::from_value::<RawTrustGrantDocument>(
+            json.get("wire_document")
+                .unwrap_or_else(|| panic!("wire_document should be present"))
+                .clone(),
+        )
+        .unwrap_or_else(|error| panic!("tampered wire should deserialize: {error}"));
+        let recomputed = canonicalize_trustgrant(&tampered_wire, CanonicalizationProfile::Rfc8785)
+            .unwrap_or_else(|error| panic!("tampered wire should canonicalize: {error}"));
+        json.as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"))
+            .insert(
+                "canonical_bytes".to_owned(),
+                Value::String(
+                    base64::engine::general_purpose::STANDARD.encode(recomputed.as_slice()),
+                ),
+            );
+
+        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+        tampered.integrity_hmac = tampered
+            .compute_integrity_hmac(INTEGRITY_KEY)
+            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::KeyIdMismatch)
         );
     }
 
@@ -1948,6 +2277,7 @@ mod tests {
         let mut raw = RawTrustGrantDocument::parse_json_str(json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
         let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
         let validated = ValidatedTrustGrantDocument::try_from(raw)
             .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
         let grant = VerifiedTrustGrant::new(
@@ -1960,9 +2290,13 @@ mod tests {
             ),
         );
 
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&grant, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
         let rehydrated = record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
             .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
@@ -2005,7 +2339,12 @@ mod tests {
     fn authority_selector_expression_normalization_lowercases_arguments() {
         let result = normalize_authority_selector_expressions_persisted(&[
             r#"equals("HTTPS://TARGET.EXAMPLE.COM")"#.to_owned(),
-            r#"contains("player")"#.to_owned(),
+            // Scheme-less pattern arguments are case-folded entirely, matching
+            // the host-lowercased request value (mirrors first-pass validation).
+            r#"contains("EVIL")"#.to_owned(),
+            // URL-prefix-shaped patterns lowercase scheme + host but keep the
+            // remainder intact.
+            r#"startsWith("HTTPS://EVIL.example.com/Path")"#.to_owned(),
         ])
         .unwrap_or_else(|error| panic!("normalization should succeed: {error}"));
 
@@ -2013,10 +2352,42 @@ mod tests {
             result.first().map(ToString::to_string),
             Some(r#"equals("https://target.example.com")"#.to_owned())
         );
-        // A non-authority argument is kept verbatim.
         assert_eq!(
             result.get(1).map(ToString::to_string),
-            Some(r#"contains("player")"#.to_owned())
+            Some(r#"contains("evil")"#.to_owned())
+        );
+        assert_eq!(
+            result.get(2).map(ToString::to_string),
+            Some(r#"startsWith("https://evil.example.com/Path")"#.to_owned())
+        );
+    }
+
+    #[test]
+    fn authority_alias_kind_is_case_insensitive() {
+        // `AUTHORITY_ID` (uppercase alias) must be treated as an authority
+        // kind, canonicalized to the built-in `authority` classification, and
+        // have its values normalized — matching first-pass validation.
+        let result = document_validation_result(|document| {
+            *document_field(document_field(document, "target_scope"), "allow") = serde_json::json!([
+                {
+                    "kind": "AUTHORITY_ID",
+                    "all": false,
+                    "values": ["HTTPS://TARGET.EXAMPLE.COM"],
+                    "expressions": []
+                }
+            ]);
+        });
+
+        let document = result.unwrap_or_else(|error| panic!("validation should succeed: {error}"));
+        let selector = document
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("allow should contain one selector"));
+        assert_eq!(selector.kind().as_str(), "authority");
+        assert_eq!(
+            selector.values(),
+            &["https://target.example.com".to_owned()][..]
         );
     }
 
@@ -2153,42 +2524,68 @@ mod tests {
             .unwrap_or_else(|| panic!("document field `{name}` should contain element {index}"))
     }
 
+    /// Applies `tamper` to the persisted `document` member and runs the
+    /// normalized-document validation layer directly. With the v5 wire binding
+    /// in place, a document that no longer matches the signed wire document is
+    /// rejected at the `wire_document` binding before this layer is reached, so
+    /// the per-field validation rules are exercised here in isolation.
+    #[allow(clippy::panic_in_result_fn)]
+    fn document_validation_result(
+        tamper: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<NormalizedTrustGrantDocument, TrustGrantError> {
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        {
+            let document = json
+                .get_mut("document")
+                .unwrap_or_else(|| panic!("document should be present"));
+            tamper(document);
+        }
+        let document = serde_json::from_value::<super::NormalizedTrustGrantDocumentRecord>(
+            json.get("document")
+                .unwrap_or_else(|| panic!("document should be present"))
+                .clone(),
+        )
+        .unwrap_or_else(|error| panic!("tampered document record should deserialize: {error}"));
+        document.try_to_normalized_document()
+    }
+
     #[test]
     fn verified_record_rejects_first_revision_with_supersedes() {
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(document, "supersedes") =
                 serde_json::json!("tg_123e4567-e89b-12d3-a456-426614174099");
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::InvalidSupersedesForFirstRevision)
         );
     }
 
     #[test]
     fn verified_record_rejects_self_supersession() {
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(document, "revision") = serde_json::json!(2);
             *document_field(document, "supersedes") =
                 serde_json::json!("tg_123e4567-e89b-12d3-a456-426614174000");
         });
 
-        assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
-            Err(TrustGrantError::SelfSupersession)
-        );
+        assert_eq!(result.map(|_| ()), Err(TrustGrantError::SelfSupersession));
     }
 
     #[test]
     fn verified_record_rejects_explicit_revocation_required_policy() {
-        let record = tampered_document_record(|document| {
+        // `ExplicitRevocationRequired` is not representable in the v0 wire
+        // format, so the normalized-document layer rejects it on rehydration
+        // even when the record is otherwise internally consistent.
+        let result = document_validation_result(|document| {
             *document_field(document, "supersession_policy") =
                 serde_json::json!("explicit_revocation_required");
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::UnsupportedV0WireSupersessionPolicy)
         );
     }
@@ -2201,13 +2598,13 @@ mod tests {
             "principal_scope": {"all": true, "allow": [], "deny": []}
         });
         let oversized = vec![entry; MAX_AUDIENCE_ENTRIES + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(document, "default_audience_scope") =
                 serde_json::Value::Array(oversized);
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.default_audience_scope",
                 max_items: MAX_AUDIENCE_ENTRIES,
@@ -2224,13 +2621,13 @@ mod tests {
             "expressions": []
         });
         let oversized = vec![selector; MAX_SELECTORS_PER_SCOPE + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(document_field(document, "target_scope"), "deny") =
                 serde_json::Value::Array(oversized);
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.scope.deny",
                 max_items: MAX_SELECTORS_PER_SCOPE,
@@ -2241,7 +2638,7 @@ mod tests {
     #[test]
     fn verified_record_rejects_excessive_selector_values() {
         let oversized = vec![serde_json::json!("v"); MAX_SELECTOR_VALUES_PER_SELECTOR + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 array_element(document_field(document, "target_scope"), "allow", 0),
                 "values",
@@ -2249,7 +2646,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.selector_values",
                 max_items: MAX_SELECTOR_VALUES_PER_SELECTOR,
@@ -2260,7 +2657,7 @@ mod tests {
     #[test]
     fn verified_record_rejects_excessive_selector_expressions() {
         let oversized = vec![serde_json::json!("x"); MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 array_element(document_field(document, "target_scope"), "allow", 0),
                 "expressions",
@@ -2268,7 +2665,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.selector_expressions",
                 max_items: MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR,
@@ -2278,7 +2675,7 @@ mod tests {
 
     #[test]
     fn verified_record_rejects_empty_non_authority_selector_value() {
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             let selector = array_element(document_field(document, "target_scope"), "allow", 0);
             *document_field(selector, "kind") = serde_json::json!("actor");
             *document_field(selector, "values") = serde_json::json!([""]);
@@ -2286,14 +2683,14 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::EmptyStringField("selector.value"))
         );
     }
 
     #[test]
     fn verified_record_rejects_empty_authority_selector_expression() {
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 array_element(document_field(document, "target_scope"), "allow", 0),
                 "expressions",
@@ -2301,7 +2698,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::EmptyStringField("selector.expression"))
         );
     }
@@ -2310,7 +2707,7 @@ mod tests {
     fn verified_record_rehydrates_non_authority_selector_with_expressions() {
         // A non-authority selector whose expressions are non-empty drives the
         // per-expression normalization/parse path in `try_to_validated_selector`.
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             let selector = array_element(document_field(document, "target_scope"), "allow", 0);
             *document_field(selector, "kind") = serde_json::json!("actor");
             *document_field(selector, "values") = serde_json::json!([]);
@@ -2318,14 +2715,15 @@ mod tests {
                 serde_json::json!(["startsWith(\"https://\")"]);
         });
 
-        record
-            .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
-            .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
+        assert!(
+            result.is_ok(),
+            "non-authority selector with expressions should validate: {result:?}"
+        );
     }
 
     #[test]
     fn verified_record_rejects_duplicate_selectors() {
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(document_field(document, "target_scope"), "allow") = serde_json::json!([
                 {
                     "kind": "authority",
@@ -2342,10 +2740,7 @@ mod tests {
             ]);
         });
 
-        assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
-            Err(TrustGrantError::DuplicateSelector)
-        );
+        assert_eq!(result.map(|_| ()), Err(TrustGrantError::DuplicateSelector));
     }
 
     #[test]
@@ -2357,7 +2752,7 @@ mod tests {
             "expressions": []
         });
         let oversized = vec![selector; MAX_SELECTORS_PER_SCOPE + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 document_field(document_field(document, "resource_scope"), "item"),
                 "allow",
@@ -2365,7 +2760,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.resource_type.allow",
                 max_items: MAX_SELECTORS_PER_SCOPE,
@@ -2382,7 +2777,7 @@ mod tests {
             "expressions": []
         });
         let oversized = vec![selector; MAX_SELECTORS_PER_SCOPE + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 document_field(document_field(document, "resource_scope"), "item"),
                 "deny",
@@ -2390,7 +2785,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.resource_type.deny",
                 max_items: MAX_SELECTORS_PER_SCOPE,
@@ -2406,7 +2801,7 @@ mod tests {
             "principal_scope": {"all": true, "allow": [], "deny": []}
         });
         let oversized = vec![entry; MAX_AUDIENCE_ENTRIES + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             let constraints = document_field(
                 document_field(document_field(document, "resource_scope"), "item"),
                 "constraints",
@@ -2415,7 +2810,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.resource_type.audience_scope",
                 max_items: MAX_AUDIENCE_ENTRIES,
@@ -2426,7 +2821,7 @@ mod tests {
     #[test]
     fn verified_record_rejects_excessive_operation_scope_allow() {
         let oversized = vec![serde_json::json!("custom:use"); MAX_OPERATIONS_PER_SCOPE + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 document_field(document_field(document, "resource_scope"), "item"),
                 "operations",
@@ -2437,7 +2832,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.operation_scope.allow",
                 max_items: MAX_OPERATIONS_PER_SCOPE,
@@ -2448,7 +2843,7 @@ mod tests {
     #[test]
     fn verified_record_rejects_excessive_operation_scope_deny() {
         let oversized = vec![serde_json::json!("custom:deny"); MAX_OPERATIONS_PER_SCOPE + 1];
-        let record = tampered_document_record(|document| {
+        let result = document_validation_result(|document| {
             *document_field(
                 document_field(document_field(document, "resource_scope"), "item"),
                 "operations",
@@ -2459,7 +2854,7 @@ mod tests {
         });
 
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            result.map(|_| ()),
             Err(TrustGrantError::CollectionTooLarge {
                 field: "verified_record.operation_scope.deny",
                 max_items: MAX_OPERATIONS_PER_SCOPE,
@@ -2469,13 +2864,50 @@ mod tests {
 
     #[test]
     fn verified_record_rehydrates_supersede_previous_policy() {
-        // `SupersedePrevious` must survive the record conversion and map back
-        // through rehydration.
-        let record = tampered_document_record(|document| {
-            *document_field(document, "revision") = serde_json::json!(2);
-            *document_field(document, "supersession_policy") =
-                serde_json::json!("supersede_previous");
-        });
+        // A wire document that genuinely declares `supersede_previous` must
+        // round-trip through a record: the policy is part of the signed
+        // content, so a tampered normalized document cannot claim it.
+        let json = r#"{
+            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "version":0,
+            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "revision":2,
+            "supersedes":null,
+            "supersession_policy":"supersede_previous",
+            "issuer_authority":"https://issuer.example.com",
+            "origin_authority":"https://issuer.example.com",
+            "active_owning_authority":"https://issuer.example.com",
+            "key_id":"root-key-1",
+            "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
+            "capabilities":{"recognize":true,"mint":false},
+            "default_audience_scope":null,
+            "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
+            "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
+            "issued_at":"2026-04-07T12:00:00Z",
+            "signature":"placeholder"
+        }"#;
+        let mut raw = RawTrustGrantDocument::parse_json_str(json)
+            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+        let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
+        let grant = VerifiedTrustGrant::new(
+            validated,
+            metadata(
+                fixed_timestamp(2026, 4, 8, 12, 0, 0),
+                checked_revocation(RevocationStatus::Active),
+                "ed25519",
+                "jcs+ed25519",
+            ),
+        );
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
 
         let rehydrated = record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -2491,8 +2923,10 @@ mod tests {
 
     /// Builds a verified grant whose document carries the given supersession
     /// policy, keeping the original canonical bytes and signature.
-    fn verified_grant_with_policy(policy: SupersessionPolicy) -> (VerifiedTrustGrant, Vec<u8>) {
-        let (grant, canonical) = verified_grant();
+    fn verified_grant_with_policy(
+        policy: SupersessionPolicy,
+    ) -> (VerifiedTrustGrant, RawTrustGrantDocument, Vec<u8>) {
+        let (grant, wire, canonical) = verified_grant();
         let document =
             NormalizedTrustGrantDocument::from_parts(NormalizedTrustGrantDocumentParts {
                 lineage: GrantLineage::new(
@@ -2518,16 +2952,58 @@ mod tests {
             });
         (
             VerifiedTrustGrant::new(document, grant.metadata().clone()),
+            wire,
             canonical,
         )
     }
 
     #[test]
     fn record_conversion_maps_supersede_previous_policy() {
-        let (grant, canonical) = verified_grant_with_policy(SupersessionPolicy::SupersedePrevious);
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&grant, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        // `SupersedePrevious` is representable in the wire format, so a
+        // grant that genuinely declares it round-trips through the record
+        // conversion (`From<SupersessionPolicy>`) and back through
+        // rehydration.
+        let json = r#"{
+            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "version":0,
+            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "revision":2,
+            "supersedes":null,
+            "supersession_policy":"supersede_previous",
+            "issuer_authority":"https://issuer.example.com",
+            "origin_authority":"https://issuer.example.com",
+            "active_owning_authority":"https://issuer.example.com",
+            "key_id":"root-key-1",
+            "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
+            "capabilities":{"recognize":true,"mint":false},
+            "default_audience_scope":null,
+            "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
+            "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
+            "issued_at":"2026-04-07T12:00:00Z",
+            "signature":"placeholder"
+        }"#;
+        let mut raw = RawTrustGrantDocument::parse_json_str(json)
+            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+        let canonical = canonical_bytes_of(&mut raw);
+        let wire = raw.clone();
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .unwrap_or_else(|error| panic!("validated document should be valid: {error}"));
+        let grant = VerifiedTrustGrant::new(
+            validated,
+            metadata(
+                fixed_timestamp(2026, 4, 8, 12, 0, 0),
+                checked_revocation(RevocationStatus::Active),
+                "ed25519",
+                "jcs+ed25519",
+            ),
+        );
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
 
         let rehydrated = record
             .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -2540,15 +3016,25 @@ mod tests {
 
     #[test]
     fn record_conversion_maps_explicit_revocation_required_policy() {
-        let (grant, canonical) =
+        // `ExplicitRevocationRequired` has no v0 wire spelling, so the record
+        // conversion maps it (the persisted `SupersessionPolicyRecord` carries
+        // the variant), but rehydration must reject the record: its wire
+        // document cannot describe the claimed policy.
+        let (grant, wire, canonical) =
             verified_grant_with_policy(SupersessionPolicy::ExplicitRevocationRequired);
-        let record =
-            VerifiedTrustGrantRecord::from_with_integrity_key(&grant, &canonical, INTEGRITY_KEY)
-                .unwrap_or_else(|error| panic!("record should construct: {error}"));
+        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
+            &grant,
+            &wire,
+            &canonical,
+            INTEGRITY_KEY,
+        )
+        .unwrap_or_else(|error| panic!("record should construct: {error}"));
 
         assert_eq!(
             record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
-            Err(TrustGrantError::UnsupportedV0WireSupersessionPolicy)
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document"
+            ))
         );
     }
 

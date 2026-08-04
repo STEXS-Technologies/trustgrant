@@ -1,5 +1,5 @@
-**Document Version:** 0.6\
-**Last Updated:** 2026-04-07\
+**Document Version:** 0.7\
+**Last Updated:** 2026-08-04\
 **Status:** Draft\
 **Related Documents:** [TrustGrant v0 Spec](TRUSTGRANT_V0_SPEC.md),
 [TrustGrant Federation Flow](TRUSTGRANT_FEDERATION_FLOW.md),
@@ -150,6 +150,10 @@ This shape is now the v0 machine-contract baseline for implementation.
 Later protocol revisions may extend it, but v0 consumers should not rename these fields
 ad hoc.
 
+In the canonical shape above, `successor_acceptance.accepted_at` (2026-01-05T10:00:00Z)
+precedes `effective_at` (2026-01-10T00:00:00Z). That ordering is a hard invariant:
+see Section 6.
+
 The transition proof itself is the machine-contract payload.
 Transport APIs may wrap it in request envelopes, but they must not mutate or rename the
 signed transition fields.
@@ -164,6 +168,10 @@ Structural and semantic validation must enforce:
 - `canonical_resource_scope.all = true` is forbidden for this profile
 - expressions are forbidden in transition scope for v0
 - `effective_at` must fall within the allowed time window if one is declared
+- `successor_acceptance.accepted_at` MUST be ≤ `effective_at`: the successor's acceptance
+  must not postdate the transition's effective time. This invariant is enforced at
+  `to_record` (record construction), by the transition verifier, and by the chain
+  verifier
 - `supersedes_transition_id`, when present, must refer to an older transition in the
   same transition series
 - predecessor signature must cover the exact transition payload
@@ -330,10 +338,13 @@ An adopting system may create local row keys, blob handles, or registry record I
 
 ## 13. Review & Maintenance
 
-- **Last Reviewed:** 2026-04-07
+- **Last Reviewed:** 2026-08-04
 - **Next Review:** When the ownership-transition schema or acceptance rules change
   materially
 - **Change Log:**
+  - v0.7 (2026-08-04): Documented the `accepted_at` ≤ `effective_at` ordering invariant
+    and its enforcement points (`to_record`, transition verifier, chain verifier) in
+    the validation rules and in the transition schema artifact
   - v0.6 (2026-04-07): Added explicit logical persistence decomposition and
     protocol-vs-local identifier rules for transition implementations
   - v0.5 (2026-04-07): Added explicit transition-ledger and proof-chain storage

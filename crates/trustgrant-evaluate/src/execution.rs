@@ -238,8 +238,10 @@ pub enum MutationAuthorizationError {
     /// counters were sourced from the authoritative inventory store, so
     /// honoring them would let a caller reset `max_total`/`max_per_user` to
     /// zero-consumed on every attempt. Constrained-mint adapters must supply
-    /// authoritative counters through a trusted channel (their own inventory
-    /// store, injected at execution time) rather than through this boundary.
+    /// authoritative counters through the sanctioned public channel —
+    /// [`EvaluationRequest::with_runtime_mint_context`] called from within
+    /// their own `AtomicInventoryExecutor` transaction with counters read from
+    /// their own inventory store — rather than through this boundary.
     UntrustedMintContext,
 }
 
@@ -279,7 +281,10 @@ impl EvaluationEngine {
     ///   boundary cannot attest that the counters came from the authoritative
     ///   inventory store, so honoring them would let a caller reset the mint
     ///   quotas on every attempt (returns
-    ///   [`MutationAuthorizationError::UntrustedMintContext`]).
+    ///   [`MutationAuthorizationError::UntrustedMintContext`]). Adapt
+    ///   constrained mints by injecting authoritative counters through
+    ///   [`EvaluationRequest::with_runtime_mint_context`] inside an
+    ///   [`AtomicInventoryExecutor`] transaction instead.
     ///
     /// # Not a complete adapter boundary
     ///
@@ -291,9 +296,10 @@ impl EvaluationEngine {
     ///   `Duplicate` even when the retry's envelope has since expired. Adapters
     ///   must perform their own idempotency lookup around this call.
     /// - Constrained-mint adapters MUST inject authoritative counters through a
-    ///   trusted channel — their own inventory store, at execution time inside
-    ///   their `AtomicInventoryExecutor` implementation — rather than through
-    ///   this method.
+    ///   trusted channel — [`EvaluationRequest::with_runtime_mint_context`]
+    ///   called with counters read from their own inventory store, at execution
+    ///   time inside their `AtomicInventoryExecutor` implementation — rather
+    ///   than through this method.
     ///
     /// # Errors
     ///
@@ -401,11 +407,51 @@ pub enum AtomicExecutionResult<T> {
 ///   the envelope;
 /// - for constrained mint grants, inject authoritative mint counters from
 ///   their OWN inventory store inside the transaction (as the reference
-///   executor does), rather than relying on caller-supplied counters.
-///   `authorize_mutation` rejects mint requests that carry a caller-supplied
-///   [`MintContext`] with
+///   executor does), rather than relying on caller-supplied counters. The
+///   sanctioned public channel is
+///   [`EvaluationRequest::with_runtime_mint_context`], which MUST be called
+///   from within an executor boundary with counters read from the adapter's
+///   own store. A caller who sets a mint context on a request cannot consume
+///   it elsewhere: the read-only [`EvaluationEngine::evaluate`] path denies
+///   mint-shaped requests, and `authorize_mutation` rejects mint requests
+///   that carry a caller-supplied [`MintContext`] with
 ///   [`MutationAuthorizationError::UntrustedMintContext`] because it cannot
 ///   attest their provenance.
+///
+/// # Example: injecting authoritative counters
+///
+/// A constrained-mint adapter reads its authoritative counters inside the
+/// transaction and hands them to the engine through the sanctioned channel:
+///
+/// ```rust
+/// use trustgrant_evaluate::{
+///     EvaluationRequest, MintContext, MutationRequest, RequestedCapability,
+///     RequestedOperation,
+/// };
+/// # use trustgrant_domain::AuthorityId;
+/// # use trustgrant_evaluate::{ResourceBinding, ResourceContext, TemplateRef};
+/// # use chrono::Utc;
+/// // Inside `AtomicInventoryExecutor::authorize_and_execute`:
+/// fn inject(mutation: &MutationRequest, total: u64, per_user: u64) -> EvaluationRequest {
+///     // `total`/`per_user` MUST be read from the adapter's OWN inventory
+///     // store in the same transaction (e.g. SELECT ... FOR UPDATE).
+///     mutation
+///         .request()
+///         .clone()
+///         .with_runtime_mint_context(MintContext::new(total, per_user))
+/// }
+/// # let origin = AuthorityId::new("https://issuer.example.com").unwrap();
+/// # let mut resource = ResourceContext::new("item").unwrap();
+/// # let req = EvaluationRequest::new(
+/// #     RequestedOperation::Capability(RequestedCapability::Mint),
+/// #     ResourceBinding::Mint(TemplateRef::new_typed(origin, "sword-v1").unwrap()),
+/// #     AuthorityId::new("https://target.example.com").unwrap(),
+/// #     AuthorityId::new("https://audience.example.com").unwrap(),
+/// #     resource, Utc::now(),
+/// # ).unwrap().with_intent_id(trustgrant_evaluate::IntentId::generate());
+/// # let mutation = MutationRequest::try_from(req).unwrap();
+/// # let _ = inject(&mutation, 3, 1);
+/// ```
 pub trait AtomicInventoryExecutor {
     /// The transaction context supplied to the mutation callback.
     type Transaction;

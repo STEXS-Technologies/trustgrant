@@ -62,12 +62,14 @@ pub enum EvaluationDenyReason {
     /// so the engine cannot trust the revocation status. The caller must
     /// refresh the revocation proof before retrying.
     StaleRevocationData,
-    /// The request is shaped like a mutation (carries an intent ID) but was
-    /// submitted through the read-only [`EvaluationEngine::evaluate`] path.
+    /// The request is shaped like a mutation but was submitted through the
+    /// read-only [`EvaluationEngine::evaluate`] path.
     ///
-    /// Mutation requests bypass the actor, envelope, evaluation-time, and
-    /// mint-counter enforcement that executors apply; they must be routed
-    /// through [`crate::AtomicInventoryExecutor`] /
+    /// A request is mutation-shaped when it carries an intent ID, carries
+    /// runtime mint counters, or requests the `Mint` capability — minting is
+    /// inherently state-changing. Mutation requests bypass the actor,
+    /// envelope, evaluation-time, and mint-counter enforcement that executors
+    /// apply; they must be routed through [`crate::AtomicInventoryExecutor`] /
     /// [`crate::EvaluationEngine::authorize_mutation`] instead.
     MutationRequiresExecutor,
 }

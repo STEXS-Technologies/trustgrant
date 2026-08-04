@@ -21,14 +21,15 @@ use chrono::{TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CanonicalizationProfile, CustomOperationName,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, MintContext, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantError,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrantRecord, canonicalize_trustgrant,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    CanonicalizationProfile, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
+    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext,
+    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
+    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
+    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
+    RevocationStatus, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
+    TemplateRef, TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedRevocationState, VerifiedTrustGrant, VerifiedTrustGrantRecord, canonicalize_trustgrant,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,7 +80,8 @@ const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
 }"#;
 
 /// Mint grant: top-level and resource-type capabilities both have mint=true,
-/// with max_total=10 and max_per_user=1.
+/// with max_total=10 and no per-user cap (max_per_user is null so the total
+/// limit is reachable through sequential mints on the reference executor).
 const MINT_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174050",
   "version":0,
@@ -94,8 +96,8 @@ const MINT_TRUSTGRANT_JSON: &str = r#"{
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
-  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":null},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["create"],"deny":null}}}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"placeholder-signature",
@@ -142,7 +144,7 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
   "capabilities":{"recognize":true,"mint":true},
   "default_audience_scope":null,
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":null,"mint":true},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":false,"allow":[{"kind":"actor","all":false,"values":["player-123"],"expressions":null}],"deny":null}}]},"operations":{"allow":["recognize","create"],"deny":null}}}},
-  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
+  "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2099-01-01T00:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_minting_only"},
   "issued_at":"2026-04-07T12:00:00Z",
   "signature":"placeholder-signature",
@@ -203,7 +205,9 @@ fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMet
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor re-stamps
+                // evaluated_at to its own clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -278,10 +282,12 @@ fn verify_grant(
 }
 
 /// Builds a keyed, rehydratable record from a pipeline's verification
-/// artifacts, protecting the full payload with the integrity key.
+/// artifacts, protecting the full payload (wire document, normalized
+/// document, metadata, canonical bytes, and signature) with the integrity key.
 fn make_record(artifacts: &trustgrant::VerificationArtifacts) -> VerifiedTrustGrantRecord {
     VerifiedTrustGrantRecord::from_with_integrity_key(
         artifacts.verified_grant(),
+        artifacts.wire_document(),
         artifacts.canonical_bytes().as_slice(),
         INTEGRITY_KEY,
     )
@@ -331,7 +337,10 @@ fn mint_request(total_mints: u64, mints_for_audience: u64) -> EvaluationRequest 
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new("https://target.example.com")
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new("https://audience.example.com")
@@ -348,6 +357,71 @@ fn mint_request(total_mints: u64, mints_for_audience: u64) -> EvaluationRequest 
     request
         .with_mint_context_for_testing(MintContext::new(total_mints, mints_for_audience))
         .verify_selectors()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5).
+///
+/// `seed_count` placeholder mints are executed first so the executor's
+/// authoritative counters match the asserted consumption before the request
+/// itself is evaluated.
+fn mint_outcome(
+    grant: &VerifiedTrustGrant,
+    request: EvaluationRequest,
+    seed_count: u64,
+) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    for index in 0..seed_count {
+        let seed = MutationRequest::try_from(
+            request
+                .clone()
+                .with_mint_context_for_testing(MintContext::new(0, 0))
+                .with_intent_id(
+                    IntentId::new(format!("rehydrate-seed-{index}"))
+                        .unwrap_or_else(|error| panic!("seed intent should be valid: {error}")),
+                )
+                .verify_selectors(),
+        )
+        .unwrap_or_else(|error| panic!("seed mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+        let _seed = executor
+            .authorize_and_execute(grant, seed, |_, _| Ok(()))
+            .unwrap_or_else(|error| panic!("seed execution should not error: {error}"));
+    }
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+    .with_actor(actor())
+    .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -478,8 +552,7 @@ fn rehydrated_mint_grant_allows_under_total_limit() {
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 9/10 → should be allowed
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&rehydrated, &mint_request(9, 0));
+    let outcome = mint_outcome(&rehydrated, mint_request(9, 0), 9);
 
     assert!(outcome.decision().is_allowed());
 }
@@ -500,8 +573,7 @@ fn rehydrated_mint_grant_denies_at_total_limit() {
         .unwrap_or_else(|error| panic!("rehydration should succeed: {error}"));
 
     // 3. Evaluate at 10/10 → should deny with MintTotalLimitReached
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(&rehydrated, &mint_request(10, 0));
+    let outcome = mint_outcome(&rehydrated, mint_request(10, 0), 10);
 
     assert_eq!(
         outcome.decision().deny_reason(),
@@ -638,7 +710,7 @@ fn rehydrated_grant_with_block_minting_only_allows_recognize() {
     );
 
     // 4. Mint should be denied with Revoked
-    let second_outcome = engine.evaluate(&rehydrated, &mint_request(5, 0));
+    let second_outcome = mint_outcome(&rehydrated, mint_request(5, 0), 0);
     assert!(!second_outcome.decision().is_allowed());
     assert_eq!(
         second_outcome.decision().deny_reason(),

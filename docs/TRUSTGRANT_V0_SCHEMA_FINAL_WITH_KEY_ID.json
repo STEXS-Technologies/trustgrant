@@ -101,12 +101,12 @@
         },
         {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/definitions/audienceEntry"
           }
         }
-      ]
+      ],
+      "description": "Grant-level default audience scope. `[]` and `null` are semantically equivalent: both mean no grant-level audience restriction, and a per-resource-type `audience_scope` that is empty or null falls back to the grant-level default (Section 9 of the v0 spec). They are canonical-form distinct, however, because `[]` and `null` serialize to different canonical bytes; they cannot be interchanged without invalidating the signature."
     },
     "resource_scope": {
       "type": "object",
@@ -286,11 +286,12 @@
               "type": "array",
               "minItems": 1,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               }
             }
           ],
-          "description": "For `authority`/`authority_id` selector kinds, every value MUST be a valid authority identifier (non-empty, scheme-prefixed, bounded); values are case-normalized. Other kinds accept opaque non-empty tokens."
+          "description": "For `authority`/`authority_id` selector kinds, every value MUST be a valid authority identifier per the spec's normalization rules (scheme-required, host-lowercased, non-empty, bounded) and is case-normalized; other kinds accept opaque non-empty tokens. Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
         },
         "expressions": {
           "anyOf": [
@@ -301,11 +302,12 @@
               "type": "array",
               "minItems": 1,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 256
               }
             }
           ],
-          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument is bounded by the same 256-byte limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host; scheme-less pattern arguments are case-folded entirely)."
+          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument MUST be a valid expression argument per the spec's normalization rules and is bounded by the same limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host; scheme-less pattern arguments are case-folded entirely). Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
         }
       },
       "additionalProperties": false,

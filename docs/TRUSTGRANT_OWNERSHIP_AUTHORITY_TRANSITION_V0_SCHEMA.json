@@ -205,7 +205,8 @@
       "properties": {
         "accepted_at": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "description": "Time the successor authority accepted the transition. MUST be <= effective_at: the successor's acceptance must not postdate the transition's effective time. Enforced at to_record, by the transition verifier, and by the chain verifier."
         },
         "key_id": {
           "type": "string",

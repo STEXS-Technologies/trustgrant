@@ -23,13 +23,15 @@ use trustgrant::document::raw::{
 };
 use trustgrant::domain::Utf16Key;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
-    EvaluationRequest, MintContext, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
-    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata,
-    VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    CustomOperationName, EvaluationDenyReason, EvaluationEngine, EvaluationOutcome,
+    EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RequestedCapability,
+    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
+    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantDraft,
+    TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata, VerificationPipeline,
+    VerificationPosture, VerifiedRevocationState,
 };
 
 // ---------------------------------------------------------------------------
@@ -135,7 +137,9 @@ fn verification_metadata_revocable(revocation_status: RevocationStatus) -> Verif
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
                 fixed_timestamp(2026, 4, 7, 12, 0, 0),
-                fixed_timestamp(2026, 4, 9, 12, 0, 0),
+                // Far-future freshness: the reference executor re-stamps
+                // evaluated_at to its own clock (Utc::now()).
+                fixed_timestamp(2099, 1, 1, 0, 0, 0),
             )
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
@@ -468,7 +472,10 @@ fn mint_request() -> EvaluationRequest {
 
     let mut request = EvaluationRequest::new(
         RequestedOperation::Capability(RequestedCapability::Mint),
-        ResourceBinding::Mint(TemplateRef::new(origin)),
+        ResourceBinding::Mint(
+            TemplateRef::new_typed(origin, "sword-v1")
+                .unwrap_or_else(|error| panic!("template ref should be valid: {error}")),
+        ),
         AuthorityId::new(TARGET)
             .unwrap_or_else(|error| panic!("target authority should be valid: {error}")),
         AuthorityId::new(AUDIENCE)
@@ -483,6 +490,48 @@ fn mint_request() -> EvaluationRequest {
         .unwrap_or_else(|error| panic!("principal selector should be valid: {error}"));
 
     request.verify_selectors()
+}
+
+fn actor() -> AuthorityId {
+    AuthorityId::new("https://actor.example.com")
+        .unwrap_or_else(|error| panic!("actor should be valid: {error}"))
+}
+
+fn envelope_expiry() -> chrono::DateTime<Utc> {
+    chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::hours(1))
+        .unwrap_or_else(|| panic!("envelope expiry should not overflow"))
+}
+
+/// Evaluates a mint-shaped request through the sanctioned mutation path — the
+/// reference executor, which injects authoritative counters from its own
+/// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
+/// (F5).
+fn mint_outcome(
+    grant: &trustgrant::VerifiedTrustGrant,
+    request: EvaluationRequest,
+) -> EvaluationOutcome {
+    let mut executor = InMemoryAtomicInventoryExecutor::new();
+    let mutation = MutationRequest::try_from(
+        request
+            .with_intent_id(IntentId::generate())
+            .verify_selectors(),
+    )
+    .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+    .with_actor(actor())
+    .with_envelope_expiry(envelope_expiry());
+    match executor
+        .authorize_and_execute(grant, mutation, |_, _| Ok(()))
+        .unwrap_or_else(|error| panic!("executor should not error: {error}"))
+    {
+        AtomicExecutionResult::Applied { authorization, .. }
+        | AtomicExecutionResult::Denied { authorization } => authorization.outcome().clone(),
+        other @ (AtomicExecutionResult::Duplicate { .. }
+        | AtomicExecutionResult::Stale { .. }
+        | AtomicExecutionResult::IntentConflict { .. }) => {
+            panic!("unexpected mint execution result: {other:?}")
+        }
+    }
 }
 
 fn custom_operation_request() -> EvaluationRequest {
@@ -562,9 +611,11 @@ fn issue_verify_evaluate_mint() {
     let verified_grant = artifacts.verified_grant();
 
     // 3. Evaluate: mint request with MintContext (within limits)
-    let engine = EvaluationEngine::new();
     let request = mint_request().with_mint_context_for_testing(MintContext::new(5, 0));
-    let outcome = engine.evaluate(verified_grant, &request);
+    // Minting is state-changing; it is exercised through the sanctioned
+    // mutation path (the reference executor) rather than the read-only
+    // `evaluate` path.
+    let outcome = mint_outcome(verified_grant, request);
 
     assert!(outcome.decision().is_allowed());
     assert_eq!(outcome.decision().deny_reason(), None);
@@ -635,9 +686,18 @@ fn issue_verify_evaluate_mint_without_context_denied() {
         .unwrap_or_else(|error| panic!("verification should succeed: {error}"));
     let verified_grant = artifacts.verified_grant();
 
-    let engine = EvaluationEngine::new();
-    let outcome = engine.evaluate(verified_grant, &mint_request());
+    // A mint without caller-supplied counters is evaluated through
+    // `authorize_mutation` (the public mutation boundary), which does NOT
+    // inject counters, so the missing-context denial is observable there.
+    let mutation = MutationRequest::try_from(mint_request().with_intent_id(IntentId::generate()))
+        .unwrap_or_else(|error| panic!("mutation should build: {error}"))
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry());
+    let authorization = EvaluationEngine::new()
+        .authorize_mutation(verified_grant, &mutation)
+        .unwrap_or_else(|error| panic!("authorization should succeed: {error}"));
 
+    let outcome = authorization.outcome();
     assert!(!outcome.decision().is_allowed());
     assert_eq!(
         outcome.decision().deny_reason(),
@@ -709,7 +769,7 @@ fn revoked_grant_with_block_minting_only_allows_recognize() {
 
     // Mint should be denied (revoked with block_minting_only)
     let mint_req = mint_request().with_mint_context_for_testing(MintContext::new(5, 0));
-    let second_outcome = engine.evaluate(verified_grant, &mint_req);
+    let second_outcome = mint_outcome(verified_grant, mint_req);
     assert!(!second_outcome.decision().is_allowed());
     assert_eq!(
         second_outcome.decision().deny_reason(),

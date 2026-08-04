@@ -110,7 +110,26 @@ fn other_authority() -> AuthorityId {
 
 const GRANT_JSON: &str = r#"{
   "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
-  "record_version": 1,
+  "record_version": 5,
+  "wire_document": {
+    "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
+    "version": 0,
+    "grant_series_id": "tgs_123e4567-e89b-12d3-a456-426614174001",
+    "revision": 1,
+    "supersedes": null,
+    "supersession_policy": "coexist",
+    "issuer_authority": "https://issuer.example.com",
+    "origin_authority": "https://issuer.example.com",
+    "active_owning_authority": "https://issuer.example.com",
+    "key_id": "root-key-1",
+    "target_scope": {"all": true, "allow": null, "deny": null},
+    "capabilities": {"recognize": true, "mint": false},
+    "default_audience_scope": null,
+    "resource_scope": {"types": {}},
+    "revocation": {"revocable": true, "revocation_endpoint": "https://issuer.example.com/revocation", "post_revocation_effect": "block_all"},
+    "issued_at": "2026-04-07T12:00:00Z",
+    "signature": "base64-signature"
+  },
   "document": {
     "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
     "grant_series_id": "tgs_123e4567-e89b-12d3-a456-426614174001",
@@ -155,8 +174,10 @@ const GRANT_JSON: &str = r#"{
       "proof_kind": "static_owner",
       "transition_chain_tip": null
     },
-    "revocation": "NonRevocable"
-  }
+    "revocation": "non_revocable"
+  },
+  "canonical_bytes": "base64-canonical-bytes",
+  "integrity_hmac": "deadbeef"
 }"#;
 
 #[test]
