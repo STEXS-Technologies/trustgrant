@@ -136,8 +136,12 @@ pub trait SignatureVerifier {
     ///
     /// # Encoding and Length Validation
     ///
-    /// The verifier MUST validate the signature encoding and length before
-    /// attempting any cryptographic operation and fail closed:
+    /// The core supports `ed25519` only. The verification pipeline runs
+    /// `validate_signature_encoding` before this port is reached and rejects
+    /// unknown algorithms there as a hard error, so in practice this port only
+    /// ever receives `ed25519` signatures. Defense-in-depth: the verifier MUST
+    /// still validate the encoding and length before attempting any
+    /// cryptographic operation and fail closed:
     /// - The `request.signature()` string MUST decode as valid standard base64.
     /// - The decoded bytes MUST have the exact length required by the
     ///   `request.algorithm()` (`64` bytes for `ed25519`).
@@ -147,6 +151,10 @@ pub trait SignatureVerifier {
     /// - Unknown or unsupported algorithms, encodings, or lengths MUST be
     ///   rejected with `Err(SignatureVerificationFailed)` — never silently
     ///   accepted.
+    ///
+    /// Future algorithm support requires first relaxing the in-core
+    /// `validate_signature_encoding` gate that rejects any algorithm other
+    /// than `ed25519`; the port contract alone does not admit new algorithms.
     ///
     /// The current TrustGrant core presents one already-resolved effective
     /// signer binding per verification call. Profile-specific signer models

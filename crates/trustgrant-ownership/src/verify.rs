@@ -500,11 +500,11 @@ mod tests {
         let record = result.record();
         assert_eq!(
             record.lineage().transition_id().to_string(),
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             record.lineage().transition_series_id().to_string(),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
         );
         assert_eq!(
             record.predecessor_authority().as_str(),
@@ -1035,9 +1035,9 @@ mod tests {
     }
 
     const VALID_TRANSITION_JSON: &str = r#"{
-      "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+      "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
       "version":0,
-      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+      "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://origin.example.com",
@@ -1051,9 +1051,9 @@ mod tests {
     }"#;
 
     const FUTURE_ACCEPTANCE_JSON: &str = r#"{
-      "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+      "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
       "version":0,
-      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+      "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://origin.example.com",
@@ -1067,9 +1067,9 @@ mod tests {
     }"#;
 
     const LATE_ACCEPTANCE_JSON: &str = r#"{
-      "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+      "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
       "version":0,
-      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+      "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://origin.example.com",
@@ -1083,9 +1083,9 @@ mod tests {
     }"#;
 
     const ACCEPTANCE_AFTER_VERIFIED_AT_JSON: &str = r#"{
-      "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+      "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
       "version":0,
-      "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+      "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://origin.example.com",

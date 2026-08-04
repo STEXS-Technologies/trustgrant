@@ -341,8 +341,9 @@ fn verify_impl(
     tracing::debug!(trustgrant_id = %tg_id, "metadata_consistent");
 
     // Fail closed on malformed or wrong-length signature material before
-    // delegating to the `SignatureVerifier` port. Unknown algorithms are left
-    // to the port, whose contract mandates the same validation.
+    // delegating to the `SignatureVerifier` port. Unknown algorithms are
+    // rejected in-core here (fail-closed), so the port only ever receives
+    // `ed25519` signatures in practice.
     validate_signature_encoding(
         validated_document.signature(),
         metadata.signer_binding().key_record().algorithm().as_str(),
@@ -421,7 +422,7 @@ mod tests {
     use trustgrant_document::RawOwnershipTransitionDocument;
     use trustgrant_document::RawTrustGrantDocument;
     use trustgrant_document::{ValidatedPrincipal, ValidatedTrustGrantDocument};
-    use trustgrant_domain::{AuthorityId, KeyId};
+    use trustgrant_domain::{AuthorityId, KeyId, TrustGrantId};
     use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
     use trustgrant_error::TrustGrantError;
     use trustgrant_ports::{
@@ -494,7 +495,7 @@ mod tests {
             context: VerificationContext,
         ) -> Result<RevocationRecord, TrustGrantError> {
             let other_grant_id: trustgrant_domain::TrustGrantId =
-                "tg_123e4567-e89b-12d3-a456-426614179999".parse()?;
+                "tg_123e4567-e89b-42d3-a456-426614179999".parse()?;
             RevocationRecord::for_grant(
                 other_grant_id,
                 RevocationStatus::Active,
@@ -545,7 +546,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -573,6 +575,15 @@ mod tests {
             OwnershipProofKind::StaticOwner,
             None,
         )
+    }
+
+    /// The grant id carried by the `valid_json` fixture document; revocation
+    /// records built for pipeline fixtures must be bound to this grant so the
+    /// revocation-state binding check accepts them.
+    fn fixture_grant_id() -> TrustGrantId {
+        "tg_123e4567-e89b-42d3-a456-426614174000"
+            .parse()
+            .unwrap_or_else(|error| panic!("fixture grant id should parse: {error}"))
     }
 
     fn signer_binding() -> ResolvedSignerBinding {
@@ -610,9 +621,9 @@ mod tests {
     fn json_with_revocation(signature: &str, revocable: bool) -> String {
         format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -649,7 +660,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             artifacts
@@ -726,7 +737,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -757,7 +769,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,
@@ -791,7 +804,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ProofBundle,
                     ProofFinality::Observed,
@@ -919,7 +933,7 @@ mod tests {
 
         let revocation_proof = BundleRevocationProof::new(
             match parse_revocation_status_proof(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","status":"active","checked_at":"2026-04-07T12:00:00Z"}"#,
             ) {
                 Ok(proof) => proof,
                 Err(error) => panic!("revocation proof should parse: {error}"),
@@ -964,7 +978,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
@@ -989,7 +1003,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
@@ -1088,7 +1102,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ProofBundle,
                     ProofFinality::Unknown,
@@ -1118,7 +1133,7 @@ mod tests {
         // Grant with not_before at Unix epoch (1970-01-01T00:00:00Z),
         // not_after far in the future → should verify successfully.
         let pipeline = VerificationPipeline::new();
-        let json = r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000","version":0,"grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},"global_constraints":{"time":{"not_before":"1970-01-01T00:00:00Z","not_after":"2099-12-31T23:59:59Z"}},"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"1970-01-01T00:00:00Z","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}"#;
+        let json = r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000","version":0,"grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001","revision":1,"supersedes":null,"supersession_policy":"coexist","issuer_authority":"https://issuer.example.com","origin_authority":"https://issuer.example.com","active_owning_authority":"https://issuer.example.com","key_id":"root-key-1","target_scope":{"all":true,"allow":null,"deny":null},"capabilities":{"recognize":true,"mint":false},"default_audience_scope":null,"resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},"global_constraints":{"time":{"not_before":"1970-01-01T00:00:00Z","not_after":"2099-12-31T23:59:59Z"}},"revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},"issued_at":"1970-01-01T00:00:00Z","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}"#;
 
         let artifacts = pipeline
             .verify_json_str(json, &FakeSignatureVerifier, metadata())
@@ -1130,7 +1145,7 @@ mod tests {
                 .lineage()
                 .trustgrant_id()
                 .to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
     }
 
@@ -1143,7 +1158,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                match RevocationRecord::new(
+                match RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::ChainState,
                     ProofFinality::Finalized,
@@ -1277,7 +1293,7 @@ mod tests {
             r#"{{
               "trustgrant_id":"",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -1343,7 +1359,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                RevocationRecord::new(
+                RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Snapshot, // non-live source required for offline posture
                     ProofFinality::Finalized,
@@ -1373,7 +1390,8 @@ mod tests {
             signer_binding(),
             ownership_record(),
             VerifiedRevocationState::Checked(
-                RevocationRecord::new(
+                RevocationRecord::for_grant(
+                    fixture_grant_id(),
                     RevocationStatus::Active,
                     RevocationSourceKind::Api,
                     ProofFinality::Observed,

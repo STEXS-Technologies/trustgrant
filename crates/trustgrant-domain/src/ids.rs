@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use uuid::{Uuid, Variant};
 
 use trustgrant_error::TrustGrantError;
 
@@ -18,10 +18,20 @@ fn parse_prefixed_uuid(
         return Err(TrustGrantError::InvalidIdPrefix { expected_prefix });
     }
 
-    Uuid::parse_str(raw_uuid).map_err(|uuid_error| {
+    let uuid = Uuid::parse_str(raw_uuid).map_err(|uuid_error| {
         let _ = uuid_error;
         TrustGrantError::InvalidIdUuid
-    })
+    })?;
+
+    // Only RFC 4122 UUIDv4 values are valid protocol IDs. Every other version
+    // and variant (including the nil UUID) is rejected so that reserved
+    // sentinels like the revocation crate's `UNBOUND_GRANT_ID` can never be
+    // produced from wire-parsed input and mistaken for a legitimate binding.
+    if uuid.get_version_num() != 4 || uuid.get_variant() != Variant::RFC4122 {
+        return Err(TrustGrantError::InvalidIdUuid);
+    }
+
+    Ok(uuid)
 }
 
 macro_rules! prefixed_uuid_newtype {
@@ -71,18 +81,18 @@ macro_rules! prefixed_uuid_newtype {
 prefixed_uuid_newtype!(
     /// A protocol-level identifier for one TrustGrant document.
     ///
-    /// Uses a UUIDv4 with the `tg_` prefix (e.g. `tg_123e4567-e89b-12d3-a456-426614174000`).
+    /// Uses a UUIDv4 with the `tg_` prefix (e.g. `tg_123e4567-e89b-42d3-a456-426614174000`).
     TrustGrantId, "tg");
 prefixed_uuid_newtype!(
     /// Identifies a grant series — all revisions of a grant share the same
     /// series ID.
     ///
-    /// Uses a UUIDv4 with the `tgs_` prefix (e.g. `tgs_123e4567-e89b-12d3-a456-426614174001`).
+    /// Uses a UUIDv4 with the `tgs_` prefix (e.g. `tgs_123e4567-e89b-42d3-a456-426614174001`).
     GrantSeriesId, "tgs");
 prefixed_uuid_newtype!(
     /// Identifies one ownership transition document.
     ///
-    /// Uses a UUIDv4 with the `tgt_` prefix (e.g. `tgt_123e4567-e89b-12d3-a456-426614174002`).
+    /// Uses a UUIDv4 with the `tgt_` prefix (e.g. `tgt_123e4567-e89b-42d3-a456-426614174002`).
     TransitionId, "tgt");
 prefixed_uuid_newtype!(
     /// Identifies a transition series — all revisions of an ownership
@@ -200,7 +210,7 @@ mod tests {
     #[test]
     fn prefixed_id_accepts_uppercase_uuid() {
         // UUIDs are case-insensitive per RFC 4122
-        let id = "tg_123E4567-E89B-12D3-A456-426614174000".parse::<TrustGrantId>();
+        let id = "tg_123E4567-E89B-42D3-A456-426614174000".parse::<TrustGrantId>();
         assert!(
             id.is_ok(),
             "uppercase UUID should be accepted in a prefixed TrustGrantId"
@@ -208,23 +218,77 @@ mod tests {
         let id = id.expect("ID should be Ok: {e}");
         assert!(
             id.to_string()
-                .contains("123e4567-e89b-12d3-a456-426614174000"),
+                .contains("123e4567-e89b-42d3-a456-426614174000"),
             "displayed ID should use lowercase hex"
         );
     }
 
     #[test]
     fn prefixed_id_accepts_lowercase_uuid() {
-        let id = "tg_123e4567-e89b-12d3-a456-426614174000".parse::<TrustGrantId>();
+        let id = "tg_123e4567-e89b-42d3-a456-426614174000".parse::<TrustGrantId>();
         assert!(id.is_ok(), "lowercase UUID should be accepted");
     }
 
     #[test]
     fn prefixed_id_accepts_mixed_case_uuid() {
-        let id = "tgs_ABCDef01-2345-6789-ABCD-EF0123456789".parse::<GrantSeriesId>();
+        let id = "tgs_ABCDef01-2345-4789-ABCD-EF0123456789".parse::<GrantSeriesId>();
         assert!(
             id.is_ok(),
             "mixed-case UUID should be accepted in GrantSeriesId"
+        );
+    }
+
+    #[test]
+    fn prefixed_ids_reject_nil_uuid() {
+        // The nil UUID must be reserved: it is never a valid wire-parsed id.
+        assert_eq!(
+            TrustGrantId::from_str("tg_00000000-0000-0000-0000-000000000000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            GrantSeriesId::from_str("tgs_00000000-0000-0000-0000-000000000000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            TransitionId::from_str("tgt_00000000-0000-0000-0000-000000000000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            TransitionSeriesId::from_str("tgts_00000000-0000-0000-0000-000000000000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+    }
+
+    #[test]
+    fn prefixed_ids_reject_non_v4_versions() {
+        // Well-formed UUIDs that are not version 4 (v1, v3, v6, v7) must be
+        // rejected even though they parse as UUIDs.
+        assert_eq!(
+            TrustGrantId::from_str("tg_123e4567-e89b-12d3-a456-426614174000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            GrantSeriesId::from_str("tgs_123e4567-e89b-32d3-a456-426614174000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            TransitionId::from_str("tgt_123e4567-e89b-62d3-a456-426614174000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+        assert_eq!(
+            TransitionSeriesId::from_str("tgts_123e4567-e89b-72d3-a456-426614174000"),
+            Err(TrustGrantError::InvalidIdUuid)
+        );
+    }
+
+    #[test]
+    fn prefixed_ids_reject_non_rfc4122_variant() {
+        // A version-4 UUID with a non-RFC 4122 variant (NCS variant here)
+        // must be rejected: the strictness applies to version and variant.
+        let raw = "tg_123e4567-e89b-42d3-0000-426614174000";
+        assert_eq!(
+            TrustGrantId::from_str(raw),
+            Err(TrustGrantError::InvalidIdUuid)
         );
     }
 

@@ -64,9 +64,9 @@ const TEST_SIGNATURE: &str =
 
 /// Test 1: Grant with two resource types ("item" and "badge").
 const MULTI_RESOURCE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -90,9 +90,9 @@ const MULTI_RESOURCE_TRUSTGRANT_JSON: &str = r#"{
 
 /// Test 2: Grant with a selector expression (startsWith) instead of fixed values.
 const SELECTOR_EXPRESSION_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_bb000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_bb000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_bb000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_bb000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -115,9 +115,9 @@ const SELECTOR_EXPRESSION_TRUSTGRANT_JSON: &str = r#"{
 
 /// Test 3: Grant with default_audience_scope that has a principal_scope restricting by actor.
 const AUDIENCE_PRINCIPAL_SCOPE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_cc000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_cc000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_cc000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_cc000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -140,9 +140,9 @@ const AUDIENCE_PRINCIPAL_SCOPE_TRUSTGRANT_JSON: &str = r#"{
 
 /// Test 4: Grant with revocation endpoint, verified via bundle.
 const REVOCATION_BUNDLE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_dd000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_dd000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_dd000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_dd000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -188,7 +188,7 @@ const ROOT_DISCOVERY_JSON: &str = r#"{
 
 /// Revocation proof with status=Active for the bundle test.
 const ACTIVE_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_dd000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_dd000001-0000-4000-a000-000000000001",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -215,9 +215,9 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 
 /// Branch 1: global mint=true, per-type mint=false → per-type wins → disabled.
 const CAP_BRANCH1_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000001",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000002",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -240,9 +240,9 @@ const CAP_BRANCH1_JSON: &str = r#"{
 
 /// Branch 2: global mint=false, per-type mint=null → falls through to global (disabled).
 const CAP_BRANCH2_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000003",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000003",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000004",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000004",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -265,9 +265,9 @@ const CAP_BRANCH2_JSON: &str = r#"{
 
 /// Branch 3: global mint=false, per-type mint=true → per-type overrides → enabled.
 const CAP_BRANCH3_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000005",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000005",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000006",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000006",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -294,9 +294,9 @@ const CAP_BRANCH3_JSON: &str = r#"{
 
 /// Grant with operations = {"all":false,"allow":["create"],"deny":null}.
 const OP_SCOPE_CREATE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000007",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000007",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000008",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000008",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -319,9 +319,9 @@ const OP_SCOPE_CREATE_JSON: &str = r#"{
 
 /// Grant with operations = {"all":false,"allow":["recognize"],"deny":null} — no "create".
 const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000009",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000009",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000010",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000010",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -348,9 +348,9 @@ const OP_SCOPE_RECOGNIZE_JSON: &str = r#"{
 
 /// Grant with supersession_policy="coexist", revision 2.
 const SUPERSESSION_COEXIST_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000011",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000011",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000012",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000012",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -373,9 +373,9 @@ const SUPERSESSION_COEXIST_JSON: &str = r#"{
 
 /// Grant with supersession_policy="supersede_previous", revision 2.
 const SUPERSESSION_SUPERSEDE_JSON: &str = r#"{
-  "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000013",
+  "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000013",
   "version":0,
-  "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000014",
+  "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000014",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"supersede_previous",
@@ -413,14 +413,20 @@ fn fixed_timestamp(
         .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -469,12 +475,16 @@ fn signer_binding() -> ResolvedSignerBinding {
 
 /// Verifies a grant JSON through the full pipeline (online posture, direct metadata).
 fn verified_grant_from_json(json: &str) -> VerifiedTrustGrant {
+    let trustgrant_id = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"))
+        .trustgrant_id
+        .to_string();
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
         .verify_json_str(
             json,
             &FakeSignatureVerifier,
-            verification_metadata(RevocationStatus::Active),
+            verification_metadata(&trustgrant_id, RevocationStatus::Active),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
     artifacts.verified_grant().clone()
@@ -939,9 +949,9 @@ fn supersession_policy_supersede_previous_behavior() {
 
 /// Grant with deny:null in resource scope (equivalent to no deny restrictions).
 const DENY_NULL_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000050",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000050",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000051",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000051",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -964,9 +974,9 @@ const DENY_NULL_GRANT_JSON: &str = r#"{
 
 /// Grant with deny:[] (empty list) — should behave identically to deny:null.
 const DENY_EMPTY_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000052",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000052",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000053",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000053",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1017,9 +1027,9 @@ fn empty_deny_list_equals_null_deny() {
 // ---------------------------------------------------------------------------
 
 const MULTI_AUDIENCE_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000054",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000054",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000055",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000055",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1116,9 +1126,9 @@ fn multiple_audience_entries_both_allowed() {
 // ---------------------------------------------------------------------------
 
 const MIXED_OPS_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_aa000001-0000-1000-a000-000000000056",
+  "trustgrant_id":"tg_aa000001-0000-4000-a000-000000000056",
   "version":0,
-  "grant_series_id":"tgs_aa000001-0000-1000-a000-000000000057",
+  "grant_series_id":"tgs_aa000001-0000-4000-a000-000000000057",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1303,9 +1313,9 @@ fn duplicate_selectors_in_evaluation_request() {
 
 /// Earlier grant (revision 1) that the superseding grant will reference.
 const EARLIER_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000001",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000001",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000001",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"supersede_previous",
@@ -1326,11 +1336,11 @@ const EARLIER_GRANT_JSON: &str = r#"{
 
 /// Superseding grant (revision 2) that supersedes the earlier grant.
 const SUPERSEDING_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000002",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000002",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000001",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000001",
   "revision":2,
-  "supersedes":"tg_00000000-0000-0000-0000-000000000001",
+  "supersedes":"tg_00000000-0000-4000-8000-000000000001",
   "supersession_policy":"supersede_previous",
   "issuer_authority":"https://issuer.example.com",
   "origin_authority":"https://issuer.example.com",
@@ -1370,7 +1380,7 @@ fn supersession_chain_superseding_grant_points_to_earlier() {
     );
     assert_eq!(
         supersedes.map(|id| id.to_string()).as_deref(),
-        Some("tg_00000000-0000-0000-0000-000000000001"),
+        Some("tg_00000000-0000-4000-8000-000000000001"),
     );
     assert_eq!(grant.lineage().revision().get(), 2);
     assert_eq!(
@@ -1408,11 +1418,11 @@ fn supersession_chain_both_grants_verify_and_evaluate() {
 
 /// Grant that explicitly supersedes another grant via the `supersedes` field.
 const G19_SUPERSEDES_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000003",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000003",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000002",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000002",
   "revision":2,
-  "supersedes":"tg_00000000-0000-0000-0000-000000000001",
+  "supersedes":"tg_00000000-0000-4000-8000-000000000001",
   "supersession_policy":"supersede_previous",
   "issuer_authority":"https://issuer.example.com",
   "origin_authority":"https://issuer.example.com",
@@ -1441,7 +1451,7 @@ fn grant_with_supersedes_field_parses_and_evaluates() {
     );
     assert_eq!(
         supersedes.map(|id| id.to_string()).as_deref(),
-        Some("tg_00000000-0000-0000-0000-000000000001"),
+        Some("tg_00000000-0000-4000-8000-000000000001"),
     );
 
     // The superseding grant should evaluate correctly.
@@ -1460,9 +1470,9 @@ fn grant_with_supersedes_field_parses_and_evaluates() {
 
 /// Grant with issuer_principal set (delegated principal).
 const DELEGATED_CAPABILITY_GRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000070",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000070",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000071",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000071",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1519,9 +1529,9 @@ fn delegated_capability_grant_preserves_issuer_principal() {
 
 /// First grant in series with coexist policy (revision 1).
 const COEXIST_SERIES_GRANT_A_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000080",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000080",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000090",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000090",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1542,9 +1552,9 @@ const COEXIST_SERIES_GRANT_A_JSON: &str = r#"{
 
 /// Second grant in same series with coexist policy (revision 2).
 const COEXIST_SERIES_GRANT_B_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-1000-a000-000000000081",
+  "trustgrant_id":"tg_00000000-0000-4000-a000-000000000081",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-1000-a000-000000000090",
+  "grant_series_id":"tgs_00000000-0000-4000-a000-000000000090",
   "revision":2,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -1617,9 +1627,9 @@ fn full_ownership_transfer_workflow() {
     // ── Grant JSON (static owner) ──────────────────────────────────────
     // All authorities match — no transition chain needed.
     let static_grant_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "version":0,
-      "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000401",
+      "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000401",
       "revision":1,
       "supersedes":null,
       "supersession_policy":"coexist",
@@ -1642,9 +1652,9 @@ fn full_ownership_transfer_workflow() {
     // Core identity (trustgrant_id, target_scope, capabilities) unchanged,
     // but now owned and re-issued by the successor authority.
     let transferred_grant_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "version":0,
-      "grant_series_id":"tgs_ff000001-0000-1000-a000-000000000401",
+      "grant_series_id":"tgs_ff000001-0000-4000-a000-000000000401",
       "revision":1,
       "supersedes":null,
       "supersession_policy":"coexist",
@@ -1681,7 +1691,7 @@ fn full_ownership_transfer_workflow() {
 
     // ── Revocation proof (shared between both phases) ──────────────────
     let revocation_json = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "status":"active",
       "checked_at":"2026-04-07T12:00:00Z"
     }"#;
@@ -1689,7 +1699,7 @@ fn full_ownership_transfer_workflow() {
     // ── Revocation proof for the transferred grant (checked_at must be at or
     //    after the transferred grant's issued_at 13:00) ──────────────────
     let revocation_json_phase2 = r#"{
-      "trustgrant_id":"tg_ff000001-0000-1000-a000-000000000400",
+      "trustgrant_id":"tg_ff000001-0000-4000-a000-000000000400",
       "status":"active",
       "checked_at":"2026-04-07T13:00:00Z"
     }"#;
@@ -1697,9 +1707,9 @@ fn full_ownership_transfer_workflow() {
     // ── Ownership transition document ──────────────────────────────────
     // Transfers from origin (issuer) to successor.
     let transition_json = r#"{
-      "transition_id":"tgt_ff000001-0000-1000-a000-000000000500",
+      "transition_id":"tgt_ff000001-0000-4000-a000-000000000500",
       "version":0,
-      "transition_series_id":"tgts_ff000001-0000-1000-a000-000000000501",
+      "transition_series_id":"tgts_ff000001-0000-4000-a000-000000000501",
       "revision":1,
       "supersedes_transition_id":null,
       "origin_authority":"https://issuer.example.com",
@@ -1797,7 +1807,7 @@ fn full_ownership_transfer_workflow() {
         ))
         .unwrap_or_else(|error| panic!("revocation proof should insert: {error}"))
         .with_ownership_transition_chain(
-            "tg_ff000001-0000-1000-a000-000000000400"
+            "tg_ff000001-0000-4000-a000-000000000400"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}")),
             vec![

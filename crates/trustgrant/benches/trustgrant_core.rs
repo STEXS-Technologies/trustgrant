@@ -27,9 +27,9 @@ use trustgrant::{
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -91,7 +91,7 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 }"#;
 
 const REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -133,9 +133,9 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174101",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174101",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -155,15 +155,15 @@ const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "status":"active",
   "checked_at":"2026-04-07T12:30:00Z"
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -387,11 +387,11 @@ fn trustgrant_benchmarks(criterion: &mut Criterion) {
     );
 
     let transition_id = must(
-        "tgt_123e4567-e89b-12d3-a456-426614174200".parse::<TransitionId>(),
+        "tgt_123e4567-e89b-42d3-a456-426614174200".parse::<TransitionId>(),
         "transition id should parse",
     );
     let transition_series_id = must(
-        "tgts_123e4567-e89b-12d3-a456-426614174201".parse::<TransitionSeriesId>(),
+        "tgts_123e4567-e89b-42d3-a456-426614174201".parse::<TransitionSeriesId>(),
         "transition series id should parse",
     );
     let revision = must(GrantRevision::new(1), "revision should be valid");
@@ -651,7 +651,7 @@ fn ownership_proof_bundle() -> TrustGrantProofBundle {
         "transition fixture should parse",
     );
     let trustgrant_id = must(
-        "tg_123e4567-e89b-12d3-a456-426614174100".parse(),
+        "tg_123e4567-e89b-42d3-a456-426614174100".parse(),
         "trustgrant id should be valid",
     );
 

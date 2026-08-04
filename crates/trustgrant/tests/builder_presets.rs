@@ -435,10 +435,10 @@ fn preset_recognize_only_grant_passes_ownership_transfer() {
     // A single origin → successor transition covering the (all=true) item type.
     let transition = OwnershipTransitionRecord::new(
         OwnershipTransitionLineage::new(
-            "tgt_123e4567-e89b-12d3-a456-426614174500"
+            "tgt_123e4567-e89b-42d3-a456-426614174500"
                 .parse::<TransitionId>()
                 .unwrap_or_else(|error| panic!("transition id should parse: {error}")),
-            "tgts_123e4567-e89b-12d3-a456-426614174501"
+            "tgts_123e4567-e89b-42d3-a456-426614174501"
                 .parse::<TransitionSeriesId>()
                 .unwrap_or_else(|error| panic!("transition series id should parse: {error}")),
             GrantRevision::new(1)

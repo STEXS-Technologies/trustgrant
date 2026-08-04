@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use trustgrant_domain::TrustGrantId;
 use trustgrant_error::TrustGrantError;
@@ -7,10 +8,13 @@ use trustgrant_error::TrustGrantError;
 /// Reserved grant identifier attached to legacy records created without an
 /// explicit grant binding (see [`RevocationRecord::new`]).
 ///
-/// The verification pipeline rejects any record whose bound grant does not
-/// match the document being verified, so records tagged with this sentinel
-/// always fail closed instead of silently passing a misrouted status.
-const UNBOUND_GRANT_ID: &str = "tg_00000000-0000-0000-0000-000000000000";
+/// The nil UUID is not a valid wire-parsed [`TrustGrantId`] (only RFC 4122
+/// UUIDv4 values parse), so it is constructed directly here and can never be
+/// confused with a legitimate grant binding. The verification pipeline
+/// rejects any record whose bound grant does not match the document being
+/// verified, so records tagged with this sentinel always fail closed instead
+/// of silently passing a misrouted status.
+const UNBOUND_GRANT_ID: TrustGrantId = TrustGrantId::from_uuid(Uuid::nil());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,10 +156,8 @@ impl RevocationRecord {
         checked_at: DateTime<Utc>,
         fresh_until: DateTime<Utc>,
     ) -> Result<Self, TrustGrantError> {
-        let unbound_grant_id = UNBOUND_GRANT_ID.parse::<TrustGrantId>()?;
-
         Self::for_grant(
-            unbound_grant_id,
+            UNBOUND_GRANT_ID,
             status,
             source_kind,
             finality,
@@ -246,7 +248,9 @@ impl VerifiedRevocationState {
 mod tests {
     use chrono::{TimeZone, Utc};
 
-    use super::{ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus};
+    use super::{
+        ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus, UNBOUND_GRANT_ID,
+    };
     use trustgrant_domain::TrustGrantId;
     use trustgrant_error::TrustGrantError;
 
@@ -282,7 +286,7 @@ mod tests {
 
     #[test]
     fn revocation_record_for_grant_binds_the_trustgrant_id() {
-        let grant_id: TrustGrantId = "tg_123e4567-e89b-12d3-a456-426614174000"
+        let grant_id: TrustGrantId = "tg_123e4567-e89b-42d3-a456-426614174000"
             .parse()
             .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let record = RevocationRecord::for_grant(
@@ -303,9 +307,6 @@ mod tests {
     fn revocation_record_new_produces_unbound_record() {
         // Legacy `new` records carry the reserved zero grant id so the
         // verification pipeline rejects them as grant-mismatched (fail closed).
-        let unbound_id: TrustGrantId = "tg_00000000-0000-0000-0000-000000000000"
-            .parse()
-            .unwrap_or_else(|error| panic!("unbound id should parse: {error}"));
         let record = RevocationRecord::new(
             RevocationStatus::Active,
             RevocationSourceKind::Api,
@@ -315,18 +316,26 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("revocation record should be valid: {error}"));
 
-        assert_eq!(record.trustgrant_id(), unbound_id);
+        assert_eq!(record.trustgrant_id(), UNBOUND_GRANT_ID);
         assert_ne!(
             record.trustgrant_id(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
                 .parse::<TrustGrantId>()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"))
+        );
+        // The sentinel is the nil UUID and cannot be produced by wire parsing.
+        assert_eq!(UNBOUND_GRANT_ID.as_uuid(), uuid::Uuid::nil());
+        assert!(
+            "tg_00000000-0000-0000-0000-000000000000"
+                .parse::<TrustGrantId>()
+                .is_err(),
+            "the nil UUID must not be a valid wire-parsed id"
         );
     }
 
     #[test]
     fn revocation_record_for_grant_rejects_inverted_freshness_window() {
-        let grant_id: TrustGrantId = "tg_123e4567-e89b-12d3-a456-426614174000"
+        let grant_id: TrustGrantId = "tg_123e4567-e89b-42d3-a456-426614174000"
             .parse()
             .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}"));
         let result = RevocationRecord::for_grant(

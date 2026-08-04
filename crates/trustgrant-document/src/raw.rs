@@ -61,9 +61,9 @@ impl RawTrustGrantDocument {
     /// use trustgrant_document::raw::RawTrustGrantDocument;
     ///
     /// let json = r#"{
-    ///   "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+    ///   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
     ///   "version":0,
-    ///   "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+    ///   "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
     ///   "revision":1,
     ///   "supersession_policy":"coexist",
     ///   "issuer_authority":"https://issuer.example.com",
@@ -79,7 +79,7 @@ impl RawTrustGrantDocument {
     ///
     /// let doc = RawTrustGrantDocument::parse_json_str(json)
     ///     .expect("valid TrustGrant JSON");
-    /// assert_eq!(doc.trustgrant_id.as_str(), "tg_123e4567-e89b-12d3-a456-426614174000");
+    /// assert_eq!(doc.trustgrant_id.as_str(), "tg_123e4567-e89b-42d3-a456-426614174000");
     /// ```
     ///
     /// # Errors
@@ -588,9 +588,9 @@ mod tests {
     #[test]
     fn parse_json_str_accepts_minimal_valid_shape() {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersession_policy":"coexist",
           "issuer_authority":"https://issuer.example.com",
@@ -618,7 +618,7 @@ mod tests {
     fn parse_json_str_rejects_unclosed_braces() {
         assert!(
             RawTrustGrantDocument::parse_json_str(
-                r#"{"trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000""#
+                r#"{"trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000""#
             )
             .is_err()
         );
@@ -632,9 +632,9 @@ mod tests {
     #[test]
     fn parse_json_str_accepts_empty_resource_scope_types() {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174099",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174099",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174099",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174099",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -662,9 +662,9 @@ mod tests {
         let oversized_signature = "a".repeat(MAX_TRUSTGRANT_JSON_BYTES);
         let json = format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersession_policy":"coexist",
               "issuer_authority":"https://issuer.example.com",
@@ -693,9 +693,9 @@ mod tests {
     #[test]
     fn parse_json_str_rejects_unknown_fields() {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -727,9 +727,9 @@ mod tests {
     ) -> String {
         format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersession_policy":"coexist",
               "issuer_authority":"https://issuer.example.com",
@@ -789,9 +789,9 @@ mod tests {
     #[test]
     fn parse_json_bytes_round_trips_document() {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersession_policy":"coexist",
           "issuer_authority":"https://issuer.example.com",

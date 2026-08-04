@@ -42,6 +42,7 @@ fn timestamp(s: &str) -> DateTime<Utc> {
 }
 
 fn make_revocation_record(
+    trustgrant_id: &str,
     verified_at: DateTime<Utc>,
     evaluated_at: DateTime<Utc>,
     override_val: Option<&str>,
@@ -53,9 +54,16 @@ fn make_revocation_record(
         .checked_add_days(chrono::Days::new(3650))
         .unwrap_or(verified_at);
 
+    let grant_id = || {
+        trustgrant_id
+            .parse()
+            .unwrap_or_else(|error| panic!("invalid grant id {trustgrant_id:?}: {error}"))
+    };
+
     match override_val {
         Some("revoked") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Revoked,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -70,7 +78,8 @@ fn make_revocation_record(
         // checked_at must be <= fresh_until (RevocationRecord invariant), so
         // we set checked_at well before the stale fresh_until.
         Some("stale") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -87,7 +96,8 @@ fn make_revocation_record(
             .unwrap_or_else(|e| panic!("invalid revocation record: {e}")),
         ),
         Some("stale_revoked") => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Revoked,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -101,7 +111,8 @@ fn make_revocation_record(
             .unwrap_or_else(|e| panic!("invalid revocation record: {e}")),
         ),
         _ => VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                grant_id(),
                 RevocationStatus::Active,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -387,13 +398,21 @@ fn run_vector(path: &Path) -> Result<(), String> {
         .map(timestamp)
         .unwrap_or(default_verified_at);
     let revocation_override = vector.get("revocation_override").and_then(|v| v.as_str());
+    let trustgrant_id = vector["trustgrant"]["trustgrant_id"]
+        .as_str()
+        .ok_or_else(|| "vector trustgrant should carry trustgrant_id".to_owned())?;
     // Use the evaluated_at from the first evaluation as the reference point for
     // freshness, so stale/active revocation records can be set correctly.
     let evaluated_at = vector["evaluations"][0]["request"]["evaluated_at"]
         .as_str()
         .map(timestamp)
         .unwrap_or(verified_at);
-    let revocation = make_revocation_record(verified_at, evaluated_at, revocation_override);
+    let revocation = make_revocation_record(
+        trustgrant_id,
+        verified_at,
+        evaluated_at,
+        revocation_override,
+    );
     let metadata = make_metadata(verified_at, revocation);
 
     let verified = pipeline

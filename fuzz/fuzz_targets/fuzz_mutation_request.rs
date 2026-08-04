@@ -4,12 +4,13 @@ use libfuzzer_sys::fuzz_target;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord, CustomOperationName,
-    DelegatedPrincipalRef, EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor,
-    IntentId, MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RawTrustGrantDocument, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, ValidatedTrustGrantDocument, VerificationMetadata, VerificationPosture,
+    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
+    CustomOperationName, DelegatedPrincipalRef, EvaluationEngine, EvaluationRequest,
+    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest, OwnershipProofKind,
+    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
+    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile, TemplateRef,
+    ValidatedTrustGrantDocument, VerificationMetadata, VerificationPosture,
     VerifiedRevocationState, VerifiedTrustGrant,
 };
 
@@ -87,6 +88,82 @@ fuzz_target!(|data: &[u8]| {
     let Some(grant) = build_grant(data) else {
         return;
     };
+
+    // ── Mint variant ─────────────────────────────────────────────────────────
+    // The public `evaluate` F5 guard permanently blocks mint-shaped requests on
+    // the read-only path, so evaluate_minting_constraints is only reachable
+    // through the sanctioned mutation paths below. Drive a mint MutationRequest
+    // through the reference executor (authoritative counters from its own
+    // store) and through `authorize_mutation_with_counters` (fuzz-derived
+    // authoritative counters from an adapter-style closure), asserting the
+    // same decision invariants as fuzz_evaluation_engine.
+    let mint_target = match AuthorityId::new("https://fuzz.example.com") {
+        Ok(a) => a,
+        Err(_) => return,
+    };
+    let mint_template = match TemplateRef::new_typed(
+        AuthorityId::new("https://issuer.example.com").unwrap(),
+        "sword-v1",
+    ) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let mint_resource = match ResourceContext::new("item") {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let mut mint_req = match EvaluationRequest::new(
+        RequestedOperation::Capability(RequestedCapability::Mint),
+        ResourceBinding::Mint(mint_template),
+        mint_target.clone(),
+        mint_target.clone(),
+        mint_resource,
+        Utc::now(),
+    ) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let _ = mint_req.insert_audience_principal_selector("actor", "player-123");
+    let mint_req = mint_req
+        .with_intent_id(IntentId::generate())
+        .verify_selectors();
+    let Ok(mint_mutation) = MutationRequest::try_from(mint_req) else {
+        return;
+    };
+    let mint_mutation = mint_mutation
+        .with_actor(mint_target.clone())
+        .with_envelope_expiry(Utc::now() + Duration::hours(1));
+
+    // (a) Reference executor: injects its OWN authoritative counters from its
+    // store, reaching MintTotalLimitReached / MintPerUserLimitReached /
+    // MissingAudiencePrincipalContext depending on the grant's constraints.
+    let mut mint_executor = InMemoryAtomicInventoryExecutor::new();
+    if let Ok(result) =
+        mint_executor.authorize_and_execute(&grant, mint_mutation.clone(), |_, _| Ok(()))
+    {
+        match result {
+            AtomicExecutionResult::Applied { authorization, .. }
+            | AtomicExecutionResult::Denied { authorization } => {
+                assert_decision_invariants(&grant, authorization.outcome().decision());
+            }
+            AtomicExecutionResult::Duplicate { .. }
+            | AtomicExecutionResult::Stale { .. }
+            | AtomicExecutionResult::IntentConflict { .. } => {}
+        }
+    }
+
+    // (b) authorize_mutation_with_counters with fuzz-derived authoritative
+    // counters: the closure's output is honored as-is for mint-constraint
+    // evaluation.
+    let authoritative_total = data.first().copied().unwrap_or(0) as u64;
+    let authoritative_per_user = data.get(1).copied().unwrap_or(0) as u64;
+    if let Ok(authorization) =
+        EvaluationEngine::new().authorize_mutation_with_counters(&grant, &mint_mutation, |_, _| {
+            MintContext::new(authoritative_total, authoritative_per_user)
+        })
+    {
+        assert_decision_invariants(&grant, authorization.outcome().decision());
+    }
 
     // Build a request from fuzzer-derived operation name
     let op_name_bytes: String = data
@@ -181,3 +258,29 @@ fuzz_target!(|data: &[u8]| {
     let _ = executor.authorize_and_execute(&grant, expired, |_, _| Ok(()));
     let _ = executor.authorize_and_execute(&grant, complete, |_, _| Ok(()));
 });
+
+/// Canonical decision invariants, mirroring fuzz_evaluation_engine: an allow
+/// decision references the evaluated grant with no deny reason; a deny
+/// decision references the same grant and always carries a deny reason.
+fn assert_decision_invariants(
+    grant: &VerifiedTrustGrant,
+    decision: &trustgrant::EvaluationDecision,
+) {
+    assert_eq!(
+        decision.trustgrant_id(),
+        grant.lineage().trustgrant_id(),
+        "decisions must reference the evaluated grant"
+    );
+    if decision.is_allowed() {
+        assert_eq!(
+            decision.deny_reason(),
+            None,
+            "allow decision must not have a deny reason"
+        );
+    } else {
+        assert!(
+            decision.deny_reason().is_some(),
+            "deny decision must carry a deny reason"
+        );
+    }
+}

@@ -109,12 +109,12 @@ fn other_authority() -> AuthorityId {
 }
 
 const GRANT_JSON: &str = r#"{
-  "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
   "record_version": 5,
   "wire_document": {
-    "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
+    "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
     "version": 0,
-    "grant_series_id": "tgs_123e4567-e89b-12d3-a456-426614174001",
+    "grant_series_id": "tgs_123e4567-e89b-42d3-a456-426614174001",
     "revision": 1,
     "supersedes": null,
     "supersession_policy": "coexist",
@@ -131,8 +131,8 @@ const GRANT_JSON: &str = r#"{
     "signature": "base64-signature"
   },
   "document": {
-    "trustgrant_id": "tg_123e4567-e89b-12d3-a456-426614174000",
-    "grant_series_id": "tgs_123e4567-e89b-12d3-a456-426614174001",
+    "trustgrant_id": "tg_123e4567-e89b-42d3-a456-426614174000",
+    "grant_series_id": "tgs_123e4567-e89b-42d3-a456-426614174001",
     "revision": 1,
     "supersedes": null,
     "supersession_policy": "coexist",
@@ -183,7 +183,7 @@ const GRANT_JSON: &str = r#"{
 #[test]
 fn store_and_load_round_trip() {
     let storage = InMemoryStorage::new();
-    let grant_id = StoredGrantId("tg_123e4567-e89b-12d3-a456-426614174000".to_owned());
+    let grant_id = StoredGrantId("tg_123e4567-e89b-42d3-a456-426614174000".to_owned());
 
     assert!(storage.store(&grant_id, GRANT_JSON).is_ok());
 
@@ -242,7 +242,7 @@ fn list_by_authority_returns_empty_for_unknown_authority() {
 fn store_grant_for_authority_and_lookup() {
     let storage = IndexedStorage::new();
     let auth = test_authority();
-    let grant_id = StoredGrantId("tg_123e4567-e89b-12d3-a456-426614174000".to_owned());
+    let grant_id = StoredGrantId("tg_123e4567-e89b-42d3-a456-426614174000".to_owned());
 
     storage
         .store_grant_for_authority(&grant_id, &auth, GRANT_JSON)

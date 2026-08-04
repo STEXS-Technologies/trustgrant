@@ -56,9 +56,9 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 }"#;
 
 const DELEGATED_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -78,7 +78,7 @@ const DELEGATED_TRUSTGRANT_JSON: &str = r#"{
 }"#;
 
 const DELEGATED_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
@@ -120,9 +120,9 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174101",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174101",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -142,9 +142,9 @@ const SUCCESSOR_OWNERSHIP_TRUSTGRANT_JSON: &str = r#"{
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -287,7 +287,7 @@ fn delegated_bundle() -> Result<TrustGrantProofBundle, ProofSourceLookupColdPath
 }
 
 fn ownership_bundle() -> Result<TrustGrantProofBundle, ProofSourceLookupColdPathError> {
-    let trustgrant_id = "tg_123e4567-e89b-12d3-a456-426614174100".parse()?;
+    let trustgrant_id = "tg_123e4567-e89b-42d3-a456-426614174100".parse()?;
     let mut bundle = TrustGrantProofBundle::new();
     bundle.insert_discovery_document(parse_authority_discovery_document(ORIGIN_DISCOVERY_JSON)?)?;
     bundle.insert_discovery_document(parse_authority_discovery_document(

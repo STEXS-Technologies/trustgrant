@@ -8,9 +8,9 @@ use trustgrant::{
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",

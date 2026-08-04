@@ -9,9 +9,9 @@ use trustgrant::{
 };
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",

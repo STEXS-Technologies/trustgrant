@@ -48,15 +48,15 @@ const DELEGATED_PRINCIPAL_KEYS_JSON: &str = r#"{
 }"#;
 
 const REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "status":"active",
   "checked_at":"2026-04-07T12:00:00Z"
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174200",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174201",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -97,7 +97,7 @@ fn run() -> Result<u64, ProofBundleAssemblyColdPathError> {
     let revocation_proof = parse_revocation_status_proof(REVOCATION_JSON)?;
     let transition = RawOwnershipTransitionDocument::parse_json_str(OWNERSHIP_TRANSITION_JSON)
         .map_err(|_error| TrustGrantError::InvalidOwnershipTransitionDocument)?;
-    let trustgrant_id = "tg_123e4567-e89b-12d3-a456-426614174000".parse::<TrustGrantId>()?;
+    let trustgrant_id = "tg_123e4567-e89b-42d3-a456-426614174000".parse::<TrustGrantId>()?;
     let freshness_policy = RevocationFreshnessPolicy::new(86400, 86400)?;
     let mut bundle_count = 0_u64;
 

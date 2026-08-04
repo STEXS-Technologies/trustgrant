@@ -300,7 +300,7 @@ fn conformance_s2_5_supersedes_must_be_same_series() {
         ("revision", json!(2)),
         (
             "supersedes",
-            json!("tg_00000000-0000-0000-0000-000000000000"),
+            json!("tg_00000000-0000-4000-8000-000000000000"),
         ),
     ]);
     let raw =

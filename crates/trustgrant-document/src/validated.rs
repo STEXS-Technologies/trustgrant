@@ -140,9 +140,9 @@ impl ValidatedTrustGrantDocument {
 /// use trustgrant_document::raw::RawTrustGrantDocument;
 ///
 /// let json = r#"{
-///   "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+///   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
 ///   "version":0,
-///   "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+///   "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
 ///   "revision":1,
 ///   "supersession_policy":"coexist",
 ///   "issuer_authority":"https://issuer.example.com",
@@ -162,7 +162,7 @@ impl ValidatedTrustGrantDocument {
 ///
 /// assert_eq!(
 ///     validated.lineage().trustgrant_id().to_string(),
-///     "tg_123e4567-e89b-12d3-a456-426614174000"
+///     "tg_123e4567-e89b-42d3-a456-426614174000"
 /// );
 /// ```
 impl TryFrom<RawTrustGrantDocument> for ValidatedTrustGrantDocument {
@@ -1094,8 +1094,13 @@ fn normalize_authority_selector_values(
 ///   through [`AuthorityId`] (scheme and, for http(s), host lowercased).
 /// - URL-prefix-shaped pattern arguments (containing `://`) have their scheme
 ///   and, for http(s), host lowercased; the remainder keeps its case.
-/// - Scheme-less pattern arguments (e.g. `contains("EVIL")`) are case-folded
-///   entirely, matching the host-lowercased request value.
+/// - Scheme-less pattern arguments without a path/query/fragment delimiter
+///   (e.g. `contains("EVIL")`) are case-folded entirely, matching the
+///   host-lowercased request value.
+/// - Scheme-less pattern arguments WITH a path/query/fragment delimiter are
+///   preserved verbatim, matching the request-side path-case-preserving
+///   semantics (an uppercase path in the pattern can no longer be folded into
+///   a silent deny bypass).
 ///
 /// The normalized argument is bounded by [`MAX_SELECTOR_VALUE_BYTES`] so an
 /// authority value cannot exceed the general selector-value limit when
@@ -1148,10 +1153,19 @@ fn normalize_authority_expression_argument(argument: &str) -> String {
         return format!("{scheme_lower}://{host_lower}{tail}");
     }
 
-    // Scheme-less pattern argument: case-fold entirely, matching the
-    // host-lowercased request value (e.g. `contains("EVIL")` matches
-    // `https://evil.example.com`).
-    argument.to_lowercase()
+    // Scheme-less pattern argument: case-fold ONLY when the argument carries
+    // no path/query/fragment delimiter — it is then a bare host/authority
+    // fragment and matches the host-lowercased request value (e.g.
+    // `contains("EVIL")` matches `https://evil.example.com`). A path-bearing
+    // argument must keep its case verbatim: request-side values are normalized
+    // by `AuthorityId`, which lowercases only scheme + host and preserves path
+    // case, so folding `contains("/EVIL")` to `/evil` would silently bypass a
+    // deny against an uppercase attacker-controlled path such as `/EVIL`.
+    if argument.contains(['/', '?', '#']) {
+        argument.to_owned()
+    } else {
+        argument.to_lowercase()
+    }
 }
 
 fn validate_selector_expressions(
@@ -1296,9 +1310,9 @@ mod tests {
 
     fn parse_valid_raw_document() -> RawTrustGrantDocument {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -1328,7 +1342,7 @@ mod tests {
 
         assert_eq!(
             validated.lineage().trustgrant_id().to_string(),
-            "tg_123e4567-e89b-12d3-a456-426614174000"
+            "tg_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             validated
@@ -1357,7 +1371,7 @@ mod tests {
     #[test]
     fn validated_document_rejects_first_revision_supersedes() {
         let mut raw = parse_valid_raw_document();
-        raw.supersedes = Some("tg_123e4567-e89b-12d3-a456-426614174099".into());
+        raw.supersedes = Some("tg_123e4567-e89b-42d3-a456-426614174099".into());
 
         let validated = ValidatedTrustGrantDocument::try_from(raw);
 
@@ -2351,6 +2365,65 @@ mod tests {
         assert!(scheme_less.matches("https://evil.example.com"));
         assert!(url_prefix.matches("https://evil.example.com"));
         assert!(url_host_path.matches("https://evil.example.com/ADMIN"));
+    }
+
+    #[test]
+    fn validated_document_preserves_path_case_in_scheme_less_pattern_arguments() {
+        // A path-bearing scheme-less argument keeps its case verbatim: the
+        // request-side value is normalized by `AuthorityId`, which lowercases
+        // only scheme + host and preserves path case, so `contains("/EVIL")`
+        // must fire against `https://x.example.com/EVIL` instead of being
+        // folded into `/evil` (a silent deny bypass).
+        let mut raw = parse_valid_raw_document();
+        raw.target_scope = RawScope::allow(vec![RawSelector {
+            kind: "authority".into(),
+            all: false,
+            values: None,
+            expressions: Some(vec![
+                r#"contains("/EVIL")"#.into(),
+                r#"contains("/evil")"#.into(),
+                // Host-only (no delimiter) arguments are still case-folded.
+                r#"contains("EVIL")"#.into(),
+            ]),
+        }]);
+        let validated = ValidatedTrustGrantDocument::try_from(raw)
+            .expect("expression selector should validate");
+        let selector = validated
+            .target_scope()
+            .allow()
+            .first()
+            .unwrap_or_else(|| panic!("expected at least one selector"));
+        let [upper_path_deny, lower_path_deny, host_only] = selector.expressions() else {
+            panic!("expected exactly three expressions");
+        };
+
+        assert_eq!(
+            upper_path_deny.argument(),
+            "/EVIL",
+            "path-bearing scheme-less arguments preserve their case verbatim"
+        );
+        assert!(
+            upper_path_deny.matches("https://x.example.com/EVIL"),
+            "the uppercase-path deny must fire on the attacker-controlled uppercase path"
+        );
+        assert!(
+            !upper_path_deny.matches("https://x.example.com/evil"),
+            "a preserved uppercase-path deny must not silently fire on an unclaimed lowercase path"
+        );
+        assert_eq!(lower_path_deny.argument(), "/evil");
+        assert!(
+            lower_path_deny.matches("https://x.example.com/evil"),
+            "a preserved lowercase-path deny still fires on a lowercase request path"
+        );
+        assert_eq!(
+            host_only.argument(),
+            "evil",
+            "host-only scheme-less arguments are still case-folded"
+        );
+        assert!(
+            host_only.matches("https://evil.example.com"),
+            "the host-only deny must still fire against the host-lowercased value"
+        );
     }
 
     // ── F4: expression arguments respect MAX_SELECTOR_VALUE_BYTES ────────

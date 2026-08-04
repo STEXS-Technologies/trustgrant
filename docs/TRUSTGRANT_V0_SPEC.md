@@ -196,9 +196,15 @@ normalized so they match the authority-normalized request value:
   `startsWith("HTTPS://")` or `contains("HTTPS://EVIL.EXAMPLE.COM/ADMIN")`) have
   their scheme and — for http(s) — host lowercased; the remainder (path, query,
   fragment) keeps its case.
-- Scheme-less pattern arguments (e.g. `contains("EVIL")`) are case-folded
-  entirely, so a deny written against an uppercase host literal still fires on
-  the host-lowercased request value.
+- Delimiter-free scheme-less pattern arguments (e.g. `contains("EVIL")`) are
+  case-folded entirely, so a deny written against an uppercase host literal
+  still fires on the host-lowercased request value.
+- Scheme-less pattern arguments that contain a path, query, or fragment
+  delimiter (`/`, `?`, or `#`) preserve their case verbatim. This matches
+  `AuthorityId`'s scheme-and-host-lowercase / path-case-preserving
+  normalization: the request side lowercases scheme and host but preserves the
+  path's case, so a scheme-less pattern carrying a path must match that path's
+  case exactly.
 
 Every selector value MUST be bounded: a `values[]` entry and the parsed argument
 of a selector expression are each limited to 256 bytes
@@ -961,6 +967,15 @@ When evaluating a `VerifiedTrustGrant` for a target and a resource:
     `max_total` or `max_per_user` limits are exceeded, or if mint context is
     missing
 11. **Allow** — all checks passed
+
+The hot-path evaluation entry point is read-only. Before the checks above run,
+it rejects every mutation-shaped request — one carrying an intent ID, runtime
+mint counters, or requesting the `Mint` capability — with
+`MutationRequiresExecutor`. Mint and other state-changing requests MUST be
+routed through the executor / `authorize_mutation` boundary, which applies
+actor, envelope, evaluation-time, and mint-counter enforcement. Read-only mint
+pre-flight (authorizing a mint from an otherwise unconstrained grant) is
+therefore no longer possible through the read-only entry point.
 
 If any step fails, reject with the corresponding deny reason.
 

@@ -13,9 +13,9 @@ use trustgrant::{
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -43,7 +43,7 @@ fn raw_document_parses_and_validates_end_to_end() {
 
     assert_eq!(
         validated.lineage().grant_series_id().to_string(),
-        "tgs_123e4567-e89b-12d3-a456-426614174001"
+        "tgs_123e4567-e89b-42d3-a456-426614174001"
     );
     assert_eq!(validated.default_audience_scope().len(), 1);
     assert_eq!(validated.signature(), "base64-signature");
@@ -79,11 +79,11 @@ fn normalized_document_constructs_from_validated_and_exposes_fields() {
     // Lineage fields
     assert_eq!(
         normalized.lineage().trustgrant_id().to_string(),
-        "tg_123e4567-e89b-12d3-a456-426614174000"
+        "tg_123e4567-e89b-42d3-a456-426614174000"
     );
     assert_eq!(
         normalized.lineage().grant_series_id().to_string(),
-        "tgs_123e4567-e89b-12d3-a456-426614174001"
+        "tgs_123e4567-e89b-42d3-a456-426614174001"
     );
     assert_eq!(normalized.lineage().revision().get(), 1);
 

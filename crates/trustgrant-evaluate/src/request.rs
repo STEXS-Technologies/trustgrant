@@ -641,10 +641,11 @@ impl EvaluationRequest {
     /// reference executor always OVERRIDES these counters with its own
     /// authoritative state, and the read-only
     /// [`EvaluationEngine::evaluate`](crate::EvaluationEngine::evaluate)
-    /// path refuses any request that carries a mint context. Only
-    /// [`EvaluationRequest::with_runtime_mint_context`] installs counters with
-    /// trusted provenance (authoritative counters read from an executor's own
-    /// inventory store).
+    /// path refuses any request that carries a mint context. Authoritative
+    /// counters come from an executor boundary — the reference executor's own
+    /// store, or the adapter-supplied closure of
+    /// [`EvaluationEngine::authorize_mutation_with_counters`](crate::EvaluationEngine::authorize_mutation_with_counters)
+    /// — never from this test-only setter.
     #[doc(hidden)]
     #[must_use]
     pub const fn with_mint_context_for_testing(mut self, mint_context: MintContext) -> Self {
@@ -656,12 +657,17 @@ impl EvaluationRequest {
     ///
     /// # Trust boundary
     ///
-    /// This method is the sanctioned channel for an
-    /// [`AtomicInventoryExecutor`] implementation to inject authoritative
-    /// mint counters into a request. It MUST only be called from within an
-    /// executor boundary ([`crate::AtomicInventoryExecutor::authorize_and_execute`])
-    /// with the counters read from the adapter's OWN inventory store inside
-    /// the same transaction — never from a caller-supplied request path.
+    /// Setting a mint context on a request authorizes NOTHING by itself: the
+    /// setter alone is unconsumable. It merely records counter values that the
+    /// engine will only ever consume through an executor boundary:
+    ///
+    /// - the reference executor OVERRIDES any caller-supplied counters with
+    ///   its own authoritative state;
+    /// - [`crate::EvaluationEngine::authorize_mutation_with_counters`] — the
+    ///   sanctioned public entry for constrained-mint adapters — OVERRIDES any
+    ///   carried counters with the values its adapter-supplied closure reads
+    ///   from the adapter's own inventory store, and only honors the carried
+    ///   `requested_quantity`.
     ///
     /// The engine closes the bypass in every other direction:
     ///
@@ -670,12 +676,10 @@ impl EvaluationRequest {
     ///   ([`crate::EvaluationDenyReason::MutationRequiresExecutor`]);
     /// - [`crate::EvaluationEngine::authorize_mutation`] rejects a mint
     ///   request that carries a caller-supplied mint context
-    ///   ([`crate::MutationAuthorizationError::UntrustedMintContext`]);
-    /// - the reference executor always OVERRIDES any caller-supplied counters
-    ///   with its own authoritative state.
+    ///   ([`crate::MutationAuthorizationError::UntrustedMintContext`]).
     ///
     /// So a caller who sets a mint context on a request cannot consume it
-    /// except through the executor boundary that re-asserts authoritative
+    /// except through an executor boundary that re-asserts authoritative
     /// counters. See [`crate::execution::AtomicInventoryExecutor`] for the
     /// full adapter contract.
     ///

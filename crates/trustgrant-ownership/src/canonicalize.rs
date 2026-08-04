@@ -481,9 +481,9 @@ mod tests {
         successor_signature: &str,
     ) -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174000",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174000",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174001",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174001",
             "revision": 1,
             "supersedes_transition_id": null,
             "origin_authority": "https://origin.example.com",
@@ -523,11 +523,11 @@ mod tests {
 
     fn complex_document() -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174010",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174010",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174011",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174011",
             "revision": 2,
-            "supersedes_transition_id": "tgt_123e4567-e89b-12d3-a456-426614174009",
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174009",
             "origin_authority": "https://origin.example.com",
             "from_authority": "https://origin.example.com",
             "to_authority": "https://successor.example.com",
@@ -661,11 +661,11 @@ mod tests {
     /// both the proposal and acceptance layouts.
     fn multi_selector_document() -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174020",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174020",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174021",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174021",
             "revision": 3,
-            "supersedes_transition_id": "tgt_123e4567-e89b-12d3-a456-426614174010",
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174010",
             "origin_authority": "https://origin.example.com",
             "from_authority": "https://origin.example.com",
             "to_authority": "https://successor.example.com",
@@ -699,11 +699,11 @@ mod tests {
     /// exercising the `true` bool writer in the canonical payload.
     fn all_true_document() -> RawOwnershipTransitionDocument {
         let json = json!({
-            "transition_id": "tgt_123e4567-e89b-12d3-a456-426614174030",
+            "transition_id": "tgt_123e4567-e89b-42d3-a456-426614174030",
             "version": 0,
-            "transition_series_id": "tgts_123e4567-e89b-12d3-a456-426614174031",
+            "transition_series_id": "tgts_123e4567-e89b-42d3-a456-426614174031",
             "revision": 4,
-            "supersedes_transition_id": "tgt_123e4567-e89b-12d3-a456-426614174020",
+            "supersedes_transition_id": "tgt_123e4567-e89b-42d3-a456-426614174020",
             "origin_authority": "https://origin.example.com",
             "from_authority": "https://origin.example.com",
             "to_authority": "https://successor.example.com",

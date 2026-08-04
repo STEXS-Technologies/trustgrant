@@ -328,15 +328,21 @@ fn validate_transition_scope(
         MAX_RESOURCE_TYPES,
     )?;
 
-    raw.types
-        .into_iter()
-        .map(|(resource_type_name, raw_resource_type)| {
-            let resource_type_name = ResourceTypeName::new(resource_type_name)?;
-            let resource_scope = validate_transition_resource_type(raw_resource_type)?;
+    let mut types = BTreeMap::new();
+    for (resource_type_name, raw_resource_type) in raw.types {
+        let resource_type_name = ResourceTypeName::new(resource_type_name)?;
+        // Distinct wire keys can normalize to the same name (e.g. " item " and
+        // "item"). Reject the collision instead of silently merging (last-wins).
+        if types.contains_key(&resource_type_name) {
+            return Err(TrustGrantError::DuplicateResourceType {
+                resource_type: resource_type_name.as_str().to_owned(),
+            });
+        }
+        let resource_scope = validate_transition_resource_type(raw_resource_type)?;
+        types.insert(resource_type_name, resource_scope);
+    }
 
-            Ok((resource_type_name, resource_scope))
-        })
-        .collect()
+    Ok(types)
 }
 
 fn validate_transition_resource_type(
@@ -449,9 +455,9 @@ mod tests {
     /// The minimal valid transition JSON used as the base for edge-case tests.
     fn base_transition_json() -> &'static str {
         r#"{
-          "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+          "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+          "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes_transition_id":null,
           "origin_authority":"https://origin.example.com",
@@ -549,6 +555,24 @@ mod tests {
     }
 
     #[test]
+    fn validated_transition_rejects_normalized_resource_type_collision() {
+        // "item" and " item " both normalize to the ResourceTypeName "item".
+        // The second wire key must not be silently dropped (last-wins).
+        let json = base_transition_json().replace(
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}}}"#,
+            r#""canonical_resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_1"],"expressions":null}],"deny":null}," item ":{"all":false,"allow":[{"kind":"id","all":false,"values":["canonical_item_2"],"expressions":null}],"deny":null}}}"#,
+        );
+        let raw = parse_raw(&json);
+        let result = ValidatedOwnershipTransitionDocument::try_from(raw);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::DuplicateResourceType {
+                resource_type: "item".to_owned(),
+            })
+        );
+    }
+
+    #[test]
     fn validated_transition_rejects_too_many_selectors() {
         let selectors: Vec<String> = (0..=MAX_SELECTORS_PER_SCOPE)
             .map(|index| {
@@ -597,9 +621,9 @@ mod tests {
     fn validated_transition_rejects_wildcard_scope() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -625,9 +649,9 @@ mod tests {
     fn validated_transition_rejects_effective_at_outside_time_window() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -653,9 +677,9 @@ mod tests {
     fn validated_transition_rejects_non_first_revision_without_supersedes() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":2,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -683,9 +707,9 @@ mod tests {
             "a".repeat(trustgrant_error::limits::MAX_OWNERSHIP_TRANSITION_JSON_BYTES);
         let json = format!(
             r#"{{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -714,9 +738,9 @@ mod tests {
     fn parse_json_str_rejects_unknown_fields() {
         let result = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://issuer.example.com",
@@ -745,9 +769,9 @@ mod tests {
             .join("\",\"");
         let raw = RawOwnershipTransitionDocument::parse_json_str(&format!(
             r#"{{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -780,9 +804,9 @@ mod tests {
         // scope/lineage/time-window invariants) succeeds.
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -810,9 +834,9 @@ mod tests {
     fn validated_to_record_round_trips_fields() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -833,11 +857,11 @@ mod tests {
 
         assert_eq!(
             record.lineage().transition_id().to_string(),
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(
             record.lineage().transition_series_id().to_string(),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
         );
         assert_eq!(record.lineage().revision().get(), 1);
         assert!(record.lineage().supersedes_transition_id().is_none());
@@ -862,9 +886,9 @@ mod tests {
         // Use the same JSON pattern as validated_to_record_round_trips_fields
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://issuer.example.com",
@@ -917,9 +941,9 @@ mod tests {
     fn validated_transition_rejects_invalid_protocol_version() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":1,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -942,9 +966,9 @@ mod tests {
     fn validated_transition_rejects_empty_resource_scope_types() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -970,9 +994,9 @@ mod tests {
     fn validated_transition_rejects_selector_with_all_true() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -998,9 +1022,9 @@ mod tests {
     fn validated_transition_rejects_selector_with_expressions() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -1026,9 +1050,9 @@ mod tests {
     fn validated_transition_rejects_selector_with_missing_values() {
         let raw = RawOwnershipTransitionDocument::parse_json_str(
             r#"{
-              "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+              "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+              "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes_transition_id":null,
               "origin_authority":"https://origin.example.com",
@@ -1053,9 +1077,9 @@ mod tests {
     #[test]
     fn parse_json_bytes_accepts_valid_transition() {
         let json = r#"{
-            "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174000",
+            "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174001",
+            "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes_transition_id":null,
             "origin_authority":"https://origin.example.com",
@@ -1072,7 +1096,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("parse should be Ok: {e}"));
         assert_eq!(
             doc.transition_id,
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
         );
         assert_eq!(doc.version, 0);
         assert_eq!(doc.origin_authority, "https://origin.example.com");

@@ -58,9 +58,9 @@ const INTEGRITY_KEY: &[u8] = b"rehydrate-evaluate-integrity-key";
 // ---------------------------------------------------------------------------
 
 const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -83,9 +83,9 @@ const RECOGNIZE_TRUSTGRANT_JSON: &str = r#"{
 /// with max_total=10 and no per-user cap (max_per_user is null so the total
 /// limit is reachable through sequential mints on the reference executor).
 const MINT_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174050",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174050",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174051",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174051",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -106,9 +106,9 @@ const MINT_TRUSTGRANT_JSON: &str = r#"{
 
 /// Custom-operation grant: resource_scope operations.allow includes "use_item".
 const CUSTOM_OP_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174100",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174100",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174101",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174101",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -130,9 +130,9 @@ const CUSTOM_OP_TRUSTGRANT_JSON: &str = r#"{
 /// Grant with post_revocation_effect = "block_minting_only", revocable,
 /// mint capability enabled, and both "recognize" and "create" operations.
 const BLOCK_MINTING_ONLY_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174110",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174110",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174111",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174111",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -193,14 +193,20 @@ fn fixed_timestamp(
         .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -269,6 +275,7 @@ fn verify_grant(
         .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     sign_document(&mut raw);
 
+    let trustgrant_id = raw.trustgrant_id.to_string();
     let pipeline = VerificationPipeline::new();
     pipeline
         .verify_raw_document(
@@ -276,7 +283,7 @@ fn verify_grant(
             &RealSignatureVerifier {
                 verifying_key: verifying_key(),
             },
-            verification_metadata(revocation_status),
+            verification_metadata(&trustgrant_id, revocation_status),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"))
 }
@@ -429,9 +436,9 @@ fn mint_outcome(
 // ---------------------------------------------------------------------------
 
 const AUDIENCE_SCOPE_AND_PRINCIPAL_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",

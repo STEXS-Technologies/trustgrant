@@ -444,9 +444,9 @@ mod tests {
     fn ownership_chain_verifier_rejects_partial_resource_type_coverage() {
         // Document requires coverage for two resource types: "item" and "user".
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -557,9 +557,9 @@ mod tests {
     fn ownership_chain_verifier_accepts_split_selector_union() {
         // Document requires two values: "item_a" and "item_b" for resource type "item".
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -621,10 +621,10 @@ mod tests {
         // sufficient.
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -733,15 +733,15 @@ mod tests {
         // Must use a supersedes value that is not its own transition_id to avoid SelfSupersession.
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174099"
+                    "tgt_123e4567-e89b-42d3-a456-426614174099"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -790,10 +790,10 @@ mod tests {
         // Second transition has revision 1 (same as first) — non-increasing.
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -843,15 +843,15 @@ mod tests {
         // Second transition uses a DIFFERENT transition_series_id.
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174030"
+                "tgt_123e4567-e89b-42d3-a456-426614174030"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174099"
+                "tgts_123e4567-e89b-42d3-a456-426614174099"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -890,9 +890,9 @@ mod tests {
 
     fn validated_document(active_owning_authority: &str) -> ValidatedTrustGrantDocument {
         ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -989,10 +989,10 @@ mod tests {
     ) -> OwnershipTransitionRecord {
         OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1038,15 +1038,15 @@ mod tests {
         // but second expects predecessor "third".
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -1113,10 +1113,10 @@ mod tests {
         let document = validated_document("https://successor.example.com");
         let record = OwnershipTransitionRecord::with_accepted_at(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1192,10 +1192,10 @@ mod tests {
         // effective_at = 12:30 falls inside not_before..not_after
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1249,15 +1249,15 @@ mod tests {
         // Second transition has effective_at 12:00, which is before first's 12:30
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -1310,15 +1310,15 @@ mod tests {
         // NOT the first's transition_id.
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174099"
+                    "tgt_123e4567-e89b-42d3-a456-426614174099"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -1363,15 +1363,15 @@ mod tests {
         let document = validated_document("https://successor.example.com");
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174099"
+                    "tgt_123e4567-e89b-42d3-a456-426614174099"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -1436,9 +1436,9 @@ mod tests {
         // An all=true resource type covers every resource of that type, so a
         // chain transition that transfers the type satisfies coverage.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1509,9 +1509,9 @@ mod tests {
         // scope — issuers needing precise ownership must narrow the grant to
         // the transferred values.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1559,10 +1559,10 @@ mod tests {
         // coverage, yet the chain verifies.
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1605,9 +1605,9 @@ mod tests {
     fn ownership_chain_verifier_rejects_selector_all_true_in_document() {
         // Document has a selector with all=true, which the chain verifier rejects.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1681,9 +1681,9 @@ mod tests {
     fn ownership_chain_verifier_rejects_uncovered_selector_value() {
         // Document requires values ["item_a", "item_b"] but transition only covers ["item_a"].
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1737,10 +1737,10 @@ mod tests {
         // Transition covers only "item_a", not "item_b".
         let record = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1785,9 +1785,9 @@ mod tests {
         // subset of the first — transferring "item_c" in addition would widen
         // the delegated scope, which is a violation of monotone ownership.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1840,10 +1840,10 @@ mod tests {
 
         let first = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174010"
+                "tgt_123e4567-e89b-42d3-a456-426614174010"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(1).expect("revision should be valid"),
@@ -1872,15 +1872,15 @@ mod tests {
         // Second transition widens the scope to also cover "item_c".
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -1938,15 +1938,15 @@ mod tests {
 
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -2000,15 +2000,15 @@ mod tests {
 
         let second = OwnershipTransitionRecord::new(
             OwnershipTransitionLineage::new(
-                "tgt_123e4567-e89b-12d3-a456-426614174020"
+                "tgt_123e4567-e89b-42d3-a456-426614174020"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
-                "tgts_123e4567-e89b-12d3-a456-426614174011"
+                "tgts_123e4567-e89b-42d3-a456-426614174011"
                     .parse::<TransitionSeriesId>()
                     .expect("transition series id should parse"),
                 GrantRevision::new(2).expect("revision should be valid"),
                 Some(
-                    "tgt_123e4567-e89b-12d3-a456-426614174010"
+                    "tgt_123e4567-e89b-42d3-a456-426614174010"
                         .parse::<TransitionId>()
                         .expect("transition id should parse"),
                 ),
@@ -2061,9 +2061,9 @@ mod tests {
         // A document resource type carrying a deny selector cannot be
         // expressed by an ownership transition's explicit finite scope.
         let document = ValidatedTrustGrantDocument::try_from(RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,

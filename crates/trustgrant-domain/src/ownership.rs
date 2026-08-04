@@ -533,10 +533,10 @@ mod tests {
     #[test]
     fn ownership_transition_lineage_rejects_non_first_revision_without_supersedes() {
         let result = OwnershipTransitionLineage::new(
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
                 .parse::<TransitionId>()
                 .expect("transition id should parse"),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
                 .expect("transition series id should parse"),
             GrantRevision::new(2).expect("revision should be valid"),
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn ownership_verification_record_keeps_transition_tip() {
-        let transition_tip = "tgt_123e4567-e89b-12d3-a456-426614174000"
+        let transition_tip = "tgt_123e4567-e89b-42d3-a456-426614174000"
             .parse::<TransitionId>()
             .expect("transition id should parse");
         let record = OwnershipVerificationRecord::new(
@@ -588,7 +588,7 @@ mod tests {
 
         assert_eq!(
             record.transition_chain_tip().map(|value| value.to_string()),
-            Some("tgt_123e4567-e89b-12d3-a456-426614174000".to_owned())
+            Some("tgt_123e4567-e89b-42d3-a456-426614174000".to_owned())
         );
     }
 
@@ -644,15 +644,15 @@ mod tests {
     #[test]
     fn ownership_transition_lineage_rejects_supersedes_on_first_revision() {
         let result = OwnershipTransitionLineage::new(
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
                 .parse::<TransitionId>()
                 .expect("transition id should parse"),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
                 .expect("transition series id should parse"),
             GrantRevision::new(1).expect("revision should be valid"),
             Some(
-                "tgt_aabbccdd-e89b-12d3-a456-426614174002"
+                "tgt_aabbccdd-e89b-42d3-a456-426614174002"
                     .parse::<TransitionId>()
                     .expect("transition id should parse"),
             ),
@@ -668,12 +668,12 @@ mod tests {
 
     #[test]
     fn ownership_transition_lineage_rejects_self_supersession() {
-        let transition_id = "tgt_123e4567-e89b-12d3-a456-426614174000"
+        let transition_id = "tgt_123e4567-e89b-42d3-a456-426614174000"
             .parse::<TransitionId>()
             .expect("transition id should parse");
         let result = OwnershipTransitionLineage::new(
             transition_id,
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
                 .expect("transition series id should parse"),
             GrantRevision::new(2).expect("revision should be valid"),
@@ -823,10 +823,10 @@ mod tests {
 
     fn transition_lineage() -> OwnershipTransitionLineage {
         OwnershipTransitionLineage::new(
-            "tgt_123e4567-e89b-12d3-a456-426614174000"
+            "tgt_123e4567-e89b-42d3-a456-426614174000"
                 .parse::<TransitionId>()
                 .expect("transition id should parse"),
-            "tgts_123e4567-e89b-12d3-a456-426614174001"
+            "tgts_123e4567-e89b-42d3-a456-426614174001"
                 .parse::<TransitionSeriesId>()
                 .expect("transition series id should parse"),
             GrantRevision::new(1).expect("revision should be valid"),

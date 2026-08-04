@@ -426,9 +426,21 @@ fuzz_target!(|data: &[u8]| {
         evaluate_and_check(&grant, &request);
     }
 
-    // Variant 2: Mint request using document-derived fields with mint context.
+    // Variant 2: a mint request is permanently F5-guarded on the read-only
+    // path — public `evaluate` denies it with MutationRequiresExecutor whether
+    // or not it carries a mint context, because minting is inherently
+    // state-changing. Mint-constraint coverage (MintTotalLimitReached /
+    // MintPerUserLimitReached / MissingAudiencePrincipalContext / ...) moved
+    // to fuzz_mutation_request, which drives mint mutations through the
+    // reference executor and `authorize_mutation_with_counters`.
     if let Some(request) = build_mint_request(&raw_for_metadata, evaluated_at) {
-        evaluate_and_check(&grant, &request);
+        let outcome = EvaluationEngine::new().evaluate(&grant, &request);
+        assert_eq!(
+            outcome.decision().deny_reason(),
+            Some(EvaluationDenyReason::MutationRequiresExecutor),
+            "a mint-shaped request must be denied by the F5 executor gate \
+             regardless of selector verification or carried counters"
+        );
     }
 
     // Variant 3: Request with an unmatched resource type.

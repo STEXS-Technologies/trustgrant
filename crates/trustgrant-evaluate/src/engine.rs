@@ -57,6 +57,11 @@ impl EvaluationEngine {
     ///   state-changing, so the read-only path must never emit a mint
     ///   authorization (see [`crate::RequestedCapability::Mint`]).
     ///
+    /// This is deliberate hardening and a breaking API change: read-only mint
+    /// pre-flight — authorizing a mint from an otherwise unconstrained grant
+    /// without executor-attested counters — is no longer possible through this
+    /// entry point.
+    ///
     /// Evaluating any of these here would bypass the actor, envelope,
     /// evaluation-time, and mint-counter enforcement that executors apply.
     /// Route mutation requests through
@@ -653,9 +658,9 @@ mod tests {
 
     fn verified_grant() -> VerifiedTrustGrant {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -711,9 +716,9 @@ mod tests {
         };
         let json = format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -759,9 +764,9 @@ mod tests {
 
     fn mint_grant() -> VerifiedTrustGrant {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174010",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174010",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174011",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174011",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -807,9 +812,9 @@ mod tests {
 
     fn mint_grant_without_operations() -> VerifiedTrustGrant {
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174012".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174012".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174013".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174013".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -921,9 +926,9 @@ mod tests {
 
     fn mint_grant_without_principal_scope() -> VerifiedTrustGrant {
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_e0000000-0000-1000-a000-000000000005".into(),
+            trustgrant_id: "tg_e0000000-0000-4000-a000-000000000005".into(),
             version: 0,
-            grant_series_id: "tgs_e0000000-0000-1000-a000-000000000005".into(),
+            grant_series_id: "tgs_e0000000-0000-4000-a000-000000000005".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1037,9 +1042,9 @@ mod tests {
 
     fn expression_grant() -> VerifiedTrustGrant {
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174020".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174020".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174021".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174021".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -1596,9 +1601,9 @@ mod tests {
         // entry whose missing principal scope would (in a naive
         // implementation) mean "all principals allowed".
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -1725,9 +1730,9 @@ mod tests {
     fn mint_grant_with_max_total(max_total: u64) -> VerifiedTrustGrant {
         // Same document as `mint_grant()` but with a configurable max_total.
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174010",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174010",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174011",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174011",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -1979,9 +1984,9 @@ mod tests {
         // The grant allows authority "https://target.example.com" but not others => TargetNotAllowed.
         // For TargetDenied we need a deny selector that matches. Build a custom grant.
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174090".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174090".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174091".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174091".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2092,9 +2097,9 @@ mod tests {
         // The grant resource type "item" has operations.allow = ["recognize"] and deny = null.
         // Build a grant with operations deny = ["recognize"] to trigger OperationDenied.
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174092".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174092".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174093".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174093".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2201,9 +2206,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_a0000000-0000-1000-a000-000000000001".into(),
+            trustgrant_id: "tg_a0000000-0000-4000-a000-000000000001".into(),
             version: 0,
-            grant_series_id: "tgs_a0000000-0000-1000-a000-000000000001".into(),
+            grant_series_id: "tgs_a0000000-0000-4000-a000-000000000001".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2311,9 +2316,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_b0000000-0000-1000-a000-000000000002".into(),
+            trustgrant_id: "tg_b0000000-0000-4000-a000-000000000002".into(),
             version: 0,
-            grant_series_id: "tgs_b0000000-0000-1000-a000-000000000002".into(),
+            grant_series_id: "tgs_b0000000-0000-4000-a000-000000000002".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2439,9 +2444,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_c0000000-0000-1000-a000-000000000003".into(),
+            trustgrant_id: "tg_c0000000-0000-4000-a000-000000000003".into(),
             version: 0,
-            grant_series_id: "tgs_c0000000-0000-1000-a000-000000000003".into(),
+            grant_series_id: "tgs_c0000000-0000-4000-a000-000000000003".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2557,9 +2562,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_d0000000-0000-1000-a000-000000000004".into(),
+            trustgrant_id: "tg_d0000000-0000-4000-a000-000000000004".into(),
             version: 0,
-            grant_series_id: "tgs_d0000000-0000-1000-a000-000000000004".into(),
+            grant_series_id: "tgs_d0000000-0000-4000-a000-000000000004".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2701,9 +2706,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_f0000000-0000-1000-a000-000000000006".into(),
+            trustgrant_id: "tg_f0000000-0000-4000-a000-000000000006".into(),
             version: 0,
-            grant_series_id: "tgs_f0000000-0000-1000-a000-000000000006".into(),
+            grant_series_id: "tgs_f0000000-0000-4000-a000-000000000006".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2833,9 +2838,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_f0000000-0000-1000-a000-000000000007".into(),
+            trustgrant_id: "tg_f0000000-0000-4000-a000-000000000007".into(),
             version: 0,
-            grant_series_id: "tgs_f0000000-0000-1000-a000-000000000007".into(),
+            grant_series_id: "tgs_f0000000-0000-4000-a000-000000000007".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -2968,9 +2973,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174030".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174030".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174031".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174031".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -3105,9 +3110,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174032".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174032".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174033".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174033".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -3229,9 +3234,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174034".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174034".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174035".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174035".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -3371,9 +3376,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174040",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174040",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174041",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174041",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3437,9 +3442,9 @@ mod tests {
 
         // Grant A: target_scope with deny=null (the usual pattern)
         let json_a = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174042",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174042",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174043",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174043",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3463,9 +3468,9 @@ mod tests {
 
         // Grant B: target_scope with deny=[] (empty array — not null)
         let json_b = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174044",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174044",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174045",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174045",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3545,9 +3550,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174046",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174046",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174047",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174047",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3608,9 +3613,9 @@ mod tests {
     /// recognize enabled.
     fn multi_type_grant() -> VerifiedTrustGrant {
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174050",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174050",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174051",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174051",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3716,9 +3721,9 @@ mod tests {
 
     fn mint_grant_without_constraints() -> VerifiedTrustGrant {
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_e0000000-0000-1000-a000-000000000008".into(),
+            trustgrant_id: "tg_e0000000-0000-4000-a000-000000000008".into(),
             version: 0,
-            grant_series_id: "tgs_e0000000-0000-1000-a000-000000000008".into(),
+            grant_series_id: "tgs_e0000000-0000-4000-a000-000000000008".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -3855,9 +3860,9 @@ mod tests {
         // Just like mint_grant() but with minting constraints set to None
         // (no max_total / max_per_user) while keeping explicit operations.
         let json = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174080",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174080",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174081",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174081",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -3909,9 +3914,9 @@ mod tests {
         let engine = EvaluationEngine::new();
 
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_e0000000-0000-1000-a000-000000000009".into(),
+            trustgrant_id: "tg_e0000000-0000-4000-a000-000000000009".into(),
             version: 0,
-            grant_series_id: "tgs_e0000000-0000-1000-a000-000000000009".into(),
+            grant_series_id: "tgs_e0000000-0000-4000-a000-000000000009".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,
@@ -4134,9 +4139,9 @@ mod tests {
         // allow).
         let engine = EvaluationEngine::new();
         let raw = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174100".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174100".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174101".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174101".into(),
             revision: 1,
             supersedes: None,
             supersession_policy: RawSupersessionPolicy::Coexist,

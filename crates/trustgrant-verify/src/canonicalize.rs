@@ -644,9 +644,9 @@ mod tests {
     fn parse_document(signature: &str) -> RawTrustGrantDocument {
         let json = format!(
             r#"{{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -746,9 +746,9 @@ mod tests {
     fn canonicalization_null_vs_absent_fields_are_identical() {
         // Grant A: explicit nulls for optional fields
         let json_a = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersedes":null,
           "supersession_policy":"coexist",
@@ -769,9 +769,9 @@ mod tests {
 
         // Grant B: omit the optional fields entirely
         let json_b = r#"{
-          "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+          "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
           "version":0,
-          "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+          "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
           "revision":1,
           "supersession_policy":"coexist",
           "issuer_authority":"https://issuer.example.com",
@@ -801,11 +801,11 @@ mod tests {
     #[test]
     fn canonicalization_matches_serde_jcs_oracle_for_complex_document() {
         let raw_document = RawTrustGrantDocument {
-            trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".into(),
+            trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".into(),
             version: 0,
-            grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".into(),
+            grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".into(),
             revision: 2,
-            supersedes: Some("tg_123e4567-e89b-12d3-a456-426614174099".into()),
+            supersedes: Some("tg_123e4567-e89b-42d3-a456-426614174099".into()),
             supersession_policy: RawSupersessionPolicy::SupersedePrevious,
             issuer_authority: "https://issuer.example.com".into(),
             origin_authority: "https://issuer.example.com".into(),

@@ -1392,6 +1392,7 @@ dependencies = [
  "serde_json",
  "trustgrant-domain",
  "trustgrant-error",
+ "uuid",
 ]
 
 [[package]]

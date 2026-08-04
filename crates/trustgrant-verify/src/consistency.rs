@@ -158,6 +158,17 @@ pub(crate) fn ensure_revocation_state_is_acceptable(
         return Ok(());
     };
 
+    // The checked revocation record must describe THIS grant. A record bound
+    // to a different grant (or the reserved zero id) must never satisfy this
+    // document's revocation check — a misrouted adapter/cache record, or a
+    // persisted record whose metadata was rewritten with a recomputed HMAC,
+    // could otherwise evaluate as allowed without this grant's own status
+    // being verified. This runs on every path (first-pass sources, metadata,
+    // and persisted rehydration), closing the rehydration gap in one place.
+    if record.trustgrant_id() != validated_document.lineage().trustgrant_id() {
+        return Err(TrustGrantError::RevocationProofGrantMismatch);
+    }
+
     // A revocation record checked strictly after verification time is dated in
     // the future relative to the verification — an attacker-controlled future
     // `checked_at` would otherwise always look "fresh". Treat it as stale and
@@ -254,9 +265,9 @@ mod tests {
     #[test]
     fn round_trip_minimal_document_preserves_all_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -286,9 +297,9 @@ mod tests {
     #[test]
     fn round_trip_audience_scope_preserves_all_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -324,9 +335,9 @@ mod tests {
     #[test]
     fn round_trip_revocation_preserves_all_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -359,9 +370,9 @@ mod tests {
     #[test]
     fn round_trip_issuer_principal_preserves_all_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -394,11 +405,11 @@ mod tests {
     #[test]
     fn round_trip_full_document_preserves_all_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174002",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174002",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":2,
-            "supersedes":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "supersedes":"tg_123e4567-e89b-42d3-a456-426614174000",
             "supersession_policy":"supersede_previous",
             "issuer_authority":"https://issuer.example.com",
             "origin_authority":"https://owner.example.com",
@@ -426,11 +437,11 @@ mod tests {
     #[test]
     fn rehydration_preserves_lineage_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174002",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174002",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":3,
-            "supersedes":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "supersedes":"tg_123e4567-e89b-42d3-a456-426614174000",
             "supersession_policy":"supersede_previous",
             "issuer_authority":"https://issuer.example.com",
             "origin_authority":"https://issuer.example.com",
@@ -475,9 +486,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_ownership_authority_fields() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -519,9 +530,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_key_id() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -553,9 +564,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_target_scope_selectors() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -638,9 +649,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_capabilities() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -677,9 +688,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_revocation_policy() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -716,9 +727,9 @@ mod tests {
     #[test]
     fn rehydration_preserves_issuer_principal() {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -757,9 +768,9 @@ mod tests {
     // ── ensure_metadata_matches_document error-path tests ──────────
 
     const MATCHING_DOC_JSON: &str = r#"{
-        "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+        "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
         "version":0,
-        "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+        "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
         "revision":1,
         "supersedes":null,
         "supersession_policy":"coexist",
@@ -779,9 +790,9 @@ mod tests {
     }"#;
 
     const MATCHING_DOC_WITH_PRINCIPAL_JSON: &str = r#"{
-        "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+        "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
         "version":0,
-        "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+        "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
         "revision":1,
         "supersedes":null,
         "supersession_policy":"coexist",
@@ -801,9 +812,9 @@ mod tests {
     }"#;
 
     const REVOCABLE_DOC_JSON: &str = r#"{
-        "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+        "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
         "version":0,
-        "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+        "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
         "revision":1,
         "supersedes":null,
         "supersession_policy":"coexist",
@@ -868,7 +879,10 @@ mod tests {
     }
 
     fn active_revocation_record() -> RevocationRecord {
-        RevocationRecord::new(
+        RevocationRecord::for_grant(
+            "tg_123e4567-e89b-42d3-a456-426614174000"
+                .parse()
+                .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
@@ -1241,7 +1255,8 @@ mod tests {
         // incoherent (attacker-controlled future timestamp) and must be
         // treated as stale before any freshness-policy evaluation.
         let doc = parse_validated(REVOCABLE_DOC_JSON);
-        let record = RevocationRecord::new(
+        let record = RevocationRecord::for_grant(
+            doc.lineage().trustgrant_id(),
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
@@ -1258,6 +1273,56 @@ mod tests {
         let result = ensure_revocation_state_is_acceptable(&metadata, &doc);
 
         assert_eq!(result, Err(TrustGrantError::StaleRevocationRecord));
+    }
+
+    #[test]
+    fn revocation_state_rejects_record_bound_to_different_grant() {
+        // A checked revocation record bound to a DIFFERENT grant (or the
+        // reserved zero id) must be rejected even when it is otherwise fresh:
+        // the record never describes this document's revocation state.
+        let doc = parse_validated(REVOCABLE_DOC_JSON);
+        let metadata = matching_metadata(VerifiedRevocationState::Checked(
+            RevocationRecord::for_grant(
+                "tg_123e4567-e89b-42d3-a456-426614179999"
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
+                RevocationStatus::Active,
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                test_verified_at(),
+                Utc.with_ymd_and_hms(2026, 4, 7, 14, 0, 0)
+                    .single()
+                    .unwrap_or_else(|| panic!("valid timestamp")),
+            )
+            .unwrap_or_else(|e| panic!("revocation record should be valid: {e}")),
+        ));
+
+        let result = ensure_revocation_state_is_acceptable(&metadata, &doc);
+
+        assert_eq!(result, Err(TrustGrantError::RevocationProofGrantMismatch));
+    }
+
+    #[test]
+    fn revocation_state_rejects_record_bound_to_reserved_zero_grant() {
+        // `RevocationRecord::new` tags a record with the reserved zero grant
+        // id; without a document-visible binding the record must fail closed.
+        let doc = parse_validated(REVOCABLE_DOC_JSON);
+        let metadata = matching_metadata(VerifiedRevocationState::Checked(
+            RevocationRecord::new(
+                RevocationStatus::Active,
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                test_verified_at(),
+                Utc.with_ymd_and_hms(2026, 4, 7, 14, 0, 0)
+                    .single()
+                    .unwrap_or_else(|| panic!("valid timestamp")),
+            )
+            .unwrap_or_else(|e| panic!("revocation record should be valid: {e}")),
+        ));
+
+        let result = ensure_revocation_state_is_acceptable(&metadata, &doc);
+
+        assert_eq!(result, Err(TrustGrantError::RevocationProofGrantMismatch));
     }
 
     #[test]
@@ -1309,9 +1374,9 @@ mod tests {
         // ExplicitRevocationRequired is not representable in v0 wire format
         // so into_raw_document_for_consistency_check must return an error.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",

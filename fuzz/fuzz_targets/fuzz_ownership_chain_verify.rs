@@ -69,9 +69,9 @@ fn build_matching_document(
     }
 
     let raw_doc = RawTrustGrantDocument {
-        trustgrant_id: "tg_123e4567-e89b-12d3-a456-426614174000".to_owned().into(),
+        trustgrant_id: "tg_123e4567-e89b-42d3-a456-426614174000".to_owned().into(),
         version: 0,
-        grant_series_id: "tgs_123e4567-e89b-12d3-a456-426614174001".to_owned().into(),
+        grant_series_id: "tgs_123e4567-e89b-42d3-a456-426614174001".to_owned().into(),
         revision: 1,
         supersedes: None,
         supersession_policy: RawSupersessionPolicy::Coexist,

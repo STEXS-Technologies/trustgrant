@@ -307,7 +307,7 @@
               }
             }
           ],
-          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument MUST be a valid expression argument per the spec's normalization rules and is bounded by the same limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host; scheme-less pattern arguments are case-folded entirely). Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
+          "description": "v0 permits expressions. v1 hardening SHOULD restrict to a tiny built-in predicate set or disable expressions entirely. Every parsed expression argument MUST be a valid expression argument per the spec's normalization rules and is bounded by the same limit as a `values[]` entry; authority-kind expression arguments are case-normalized (full authority identifiers and `://`-prefixed patterns lower-case scheme and, for http(s), host while preserving the path; delimiter-free scheme-less arguments are case-folded entirely, while scheme-less arguments containing a `/`, `?`, or `#` delimiter preserve their case). Rust enforcement: `MAX_SELECTOR_VALUE_BYTES` = 256 bytes; the schema `maxLength` 256 counts Unicode code points, a close approximation of that byte bound, so schema-only validators are advisory and the Rust verifier is the byte-exact enforcement point."
         }
       },
       "additionalProperties": false,
@@ -475,12 +475,12 @@
             },
             {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "$ref": "#/definitions/audienceEntry"
               }
             }
-          ]
+          ],
+          "description": "Per-resource-type audience scope. `[]` and `null` are semantically equivalent: both mean no per-type audience restriction, and the grant-level `default_audience_scope` applies instead (Section 9 of the v0 spec). They are canonical-form distinct, however, because `[]` and `null` serialize to different canonical bytes; they cannot be interchanged without invalidating the signature."
         }
       },
       "additionalProperties": false

@@ -274,9 +274,12 @@ impl AuthorityKeyRecord {
         let public_key = PublicKeyMaterial::new(public_key)?;
 
         // Fail closed on public-key material whose decoded length does not
-        // match the resolved algorithm. Unknown algorithms are deferred to
-        // the `SignatureVerifier` port, whose contract mandates the same
-        // validation. Algorithm names are matched case-insensitively so that
+        // match the resolved algorithm. The core supports `ed25519` only:
+        // unknown algorithms are not rejected here at discovery time, but the
+        // verification pipeline hard-rejects them via
+        // `validate_signature_encoding` before the `SignatureVerifier` port is
+        // reached, so the port only receives `ed25519` signatures in
+        // practice. Algorithm names are matched case-insensitively so that
         // `Ed25519` cannot bypass the length check.
         let algorithm_lower = algorithm.as_str().to_ascii_lowercase();
         let expected_length = match algorithm_lower.as_str() {
@@ -1140,9 +1143,11 @@ mod tests {
 
     #[test]
     fn authority_key_record_accepts_unknown_algorithm_without_length_check() {
-        // Only ed25519 has a length check; unknown algorithms are deferred to
-        // the signature-verifier port. The base64 payload just needs to be
-        // valid base64, not 32 bytes.
+        // Only ed25519 has a length check at discovery time; unknown
+        // algorithms are recorded as-is and later rejected by the pipeline's
+        // `validate_signature_encoding` before the `SignatureVerifier` port is
+        // reached. The base64 payload just needs to be valid base64, not 32
+        // bytes.
         let result = AuthorityKeyRecord::new(
             "root-key-1",
             "ecdsa-p256",

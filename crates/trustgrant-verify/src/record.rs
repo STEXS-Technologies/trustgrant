@@ -91,6 +91,22 @@ type HmacSha256 = Hmac<Sha256>;
 ///   authority normalization as first-pass validation, so the persisted and
 ///   wire paths cannot diverge.
 ///
+/// # Threat model
+///
+/// The integrity key is the **metadata trust root**. A key-holder can
+/// legitimately rewrite verification metadata — including the revocation
+/// status (`revoked` → `active`), `verified_at`, `fresh_until`, and posture —
+/// and re-seal the record via
+/// [`with_recomputed_integrity_hmac`](Self::with_recomputed_integrity_hmac).
+/// The HMAC authenticates metadata but does not bind it to the issuer: only
+/// the signed document content (via the wire-document/canonical binding) and
+/// the signer public key (via signature re-verification) remain bound to the
+/// original verification. Systems that persist records must therefore treat
+/// possession of the integrity key as equivalent to the ability to rewrite
+/// verification evidence (including revocation status), and restrict it
+/// accordingly — e.g. a key-holder who can also rewrite revocation state must
+/// be trusted as much as the revocation source itself.
+///
 /// # Breaking changes from record format v4
 ///
 /// - A `wire_document` member carrying the original signed wire document was
@@ -152,6 +168,32 @@ impl VerifiedTrustGrantRecord {
         if integrity_key.is_empty() {
             return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
                 "integrity_hmac",
+            ));
+        }
+
+        // Fail fast at construction: the rehydration path re-checks these
+        // bindings, but a record built from a wire document that does not
+        // canonicalize to the supplied canonical bytes (or does not normalize
+        // to the supplied verified document) is internally inconsistent and
+        // must not persist silently until rehydration.
+        let recomputed_canonical =
+            canonicalize_trustgrant(wire_document, CanonicalizationProfile::Rfc8785).map_err(
+                |_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("wire_document"),
+            )?;
+        if recomputed_canonical.as_slice() != canonical_bytes {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document",
+            ));
+        }
+        let validated_from_wire = ValidatedTrustGrantDocument::try_from(wire_document.clone())
+            .map_err(|_error| {
+                TrustGrantError::InvalidPersistedVerifiedGrantRecord("wire_document")
+            })?;
+        let wire_derived_document =
+            NormalizedTrustGrantDocumentRecord::from(&validated_from_wire.into());
+        if wire_derived_document != NormalizedTrustGrantDocumentRecord::from(verified.document()) {
+            return Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document",
             ));
         }
 
@@ -310,10 +352,15 @@ impl VerifiedTrustGrantRecord {
     /// current payload.
     ///
     /// Intended for key-holding callers that legitimately update a record
-    /// (e.g. refresh verification metadata). Re-sealing does not weaken the
-    /// downstream bindings: the wire document is still re-canonicalized
-    /// against the canonical bytes and the stored signature is re-verified on
-    /// rehydration.
+    /// (e.g. refresh verification metadata). **This permits rewriting
+    /// verification metadata — including the revocation status (`revoked` →
+    /// `active`), `verified_at`, `fresh_until`, and posture — and must be
+    /// treated as the metadata trust root**: anyone able to call this with
+    /// the integrity key can alter all persisted evidence other than the
+    /// signed document content and the signer public key. Re-sealing does not
+    /// weaken the downstream bindings: the wire document is still
+    /// re-canonicalized against the canonical bytes and the stored signature
+    /// is re-verified on rehydration.
     ///
     /// # Errors
     ///
@@ -730,7 +777,13 @@ fn normalize_authority_selector_values_persisted(
 ///   through [`AuthorityId`] (scheme and, for http(s), host lowercased).
 /// - URL-prefix-shaped pattern arguments (containing `://`) have their scheme
 ///   and, for http(s), host lowercased; the remainder keeps its case.
-/// - Scheme-less pattern arguments are case-folded entirely.
+/// - Scheme-less pattern arguments without a path/query/fragment delimiter
+///   (e.g. `contains("EVIL")`) are case-folded entirely, matching the
+///   host-lowercased request value.
+/// - Scheme-less pattern arguments WITH a path/query/fragment delimiter are
+///   preserved verbatim, matching the request-side path-case-preserving
+///   semantics (an uppercase path in the pattern can no longer be folded into
+///   a silent deny bypass).
 ///
 /// Mirrors `normalize_authority_expression_argument` from first-pass
 /// validation; each normalized argument is bounded by
@@ -792,10 +845,19 @@ fn normalize_authority_expression_argument_persisted(argument: &str) -> String {
         return format!("{scheme_lower}://{host_lower}{tail}");
     }
 
-    // Scheme-less pattern argument: case-fold entirely, matching the
-    // host-lowercased request value (e.g. `contains("EVIL")` matches
-    // `https://evil.example.com`).
-    argument.to_lowercase()
+    // Scheme-less pattern argument: case-fold ONLY when the argument carries
+    // no path/query/fragment delimiter — it is then a bare host/authority
+    // fragment and matches the host-lowercased request value (e.g.
+    // `contains("EVIL")` matches `https://evil.example.com`). A path-bearing
+    // argument must keep its case verbatim: request-side values are normalized
+    // by `AuthorityId`, which lowercases only scheme + host and preserves path
+    // case, so folding `contains("/EVIL")` to `/evil` would silently bypass a
+    // deny against an uppercase attacker-controlled path such as `/EVIL`.
+    if argument.contains(['/', '?', '#']) {
+        argument.to_owned()
+    } else {
+        argument.to_lowercase()
+    }
 }
 
 impl From<&ValidatedSelector> for SelectorRecord {
@@ -1393,7 +1455,12 @@ mod tests {
 
     fn checked_revocation(status: RevocationStatus) -> VerifiedRevocationState {
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                // The standard fixture document carries this grant id; the
+                // record must be bound to the grant it describes.
+                "tg_123e4567-e89b-42d3-a456-426614174000"
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -1456,9 +1523,9 @@ mod tests {
     /// were signed.
     fn verified_grant() -> (VerifiedTrustGrant, RawTrustGrantDocument, Vec<u8>) {
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -1643,9 +1710,9 @@ mod tests {
         // the unsupported algorithm instead of silently skipping signature
         // verification.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -1697,9 +1764,9 @@ mod tests {
         // `Ed25519` is still ed25519: the algorithm check is case-insensitive
         // for the supported algorithm, and rehydration succeeds.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -1899,9 +1966,9 @@ mod tests {
         // from a different signed document must be rejected: the wire
         // document no longer re-canonicalizes to the stored canonical bytes.
         let uppercase_json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -2018,6 +2085,84 @@ mod tests {
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
                 "integrity_hmac"
             ))
+        );
+    }
+
+    #[test]
+    fn verified_record_constructor_rejects_mismatched_wire_and_canonical() {
+        // A record built with wire document A but canonical bytes from a
+        // different document must fail at construction instead of persisting
+        // silently and failing only at rehydration.
+        let (verified, _wire, canonical) = verified_grant();
+        let other_json = r#"{
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174001",
+            "version":0,
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174002",
+            "revision":1,
+            "supersedes":null,
+            "supersession_policy":"coexist",
+            "issuer_authority":"https://issuer.example.com",
+            "origin_authority":"https://issuer.example.com",
+            "active_owning_authority":"https://issuer.example.com",
+            "key_id":"root-key-1",
+            "target_scope":{"all":true,"allow":null,"deny":null},
+            "capabilities":{"recognize":true,"mint":false},
+            "default_audience_scope":null,
+            "resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null,"capabilities":{"recognize":null,"mint":false},"constraints":{"minting":{"max_total":null,"max_per_user":null},"audience_scope":null},"operations":null}}},
+            "global_constraints":null,
+            "revocation":null,
+            "issued_at":"2026-04-07T12:00:00Z",
+            "signature":"placeholder"
+        }"#;
+        let other_wire = RawTrustGrantDocument::parse_json_str(other_json)
+            .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+
+        assert_eq!(
+            VerifiedTrustGrantRecord::from_with_integrity_key(
+                &verified,
+                &other_wire,
+                &canonical,
+                INTEGRITY_KEY,
+            ),
+            Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
+                "wire_document"
+            ))
+        );
+    }
+
+    #[test]
+    fn verified_record_rejects_revocation_bound_to_different_grant() {
+        // A keyed record whose metadata revocation record is bound to a
+        // DIFFERENT grant id (e.g. a key-holder who rewrote the metadata and
+        // re-sealed) must fail rehydration even with a recomputed HMAC.
+        let mut json = serde_json::to_value(keyed_record())
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        {
+            let revocation = json
+                .get_mut("metadata")
+                .and_then(Value::as_object_mut)
+                .and_then(|metadata| metadata.get_mut("revocation"))
+                .and_then(Value::as_object_mut)
+                .and_then(|revocation| revocation.get_mut("checked"))
+                .and_then(Value::as_object_mut)
+                .unwrap_or_else(|| panic!("metadata.revocation.checked should be an object"));
+            revocation.insert(
+                "trustgrant_id".to_owned(),
+                // `TrustGrantId` serde-serializes as the bare UUIDv4 string
+                // (no `tg_` prefix), so the tampered value must match.
+                Value::String("123e4567-e89b-42d3-a456-426614174099".to_owned()),
+            );
+        }
+
+        let mut tampered = serde_json::from_value::<VerifiedTrustGrantRecord>(json)
+            .unwrap_or_else(|error| panic!("tampered record should deserialize: {error}"));
+        tampered.integrity_hmac = tampered
+            .compute_integrity_hmac(INTEGRITY_KEY)
+            .unwrap_or_else(|error| panic!("hmac should recompute: {error}"));
+
+        assert_eq!(
+            tampered.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            Err(TrustGrantError::RevocationProofGrantMismatch)
         );
     }
 
@@ -2256,9 +2401,9 @@ mod tests {
         // rehydrates — and the rehydrated document carries the normalized
         // (lowercase) form, matching first-pass validation.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":1,
             "supersedes":null,
             "supersession_policy":"coexist",
@@ -2360,6 +2505,64 @@ mod tests {
             result.get(2).map(ToString::to_string),
             Some(r#"startsWith("https://evil.example.com/Path")"#.to_owned())
         );
+    }
+
+    #[test]
+    fn authority_selector_expression_normalization_preserves_path_case() {
+        // Path-bearing scheme-less arguments must keep their case verbatim so
+        // `contains("/EVIL")` fires against the request's path-case-preserving
+        // value `https://x.example.com/EVIL` (previously folded to `/evil`,
+        // which silently bypassed the deny). The flip side also holds: a
+        // lowercase-path pattern still fires on a lowercase request path.
+        let result = normalize_authority_selector_expressions_persisted(&[
+            r#"contains("/EVIL")"#.to_owned(),
+            r#"contains("/evil")"#.to_owned(),
+            // Host-only (no delimiter) arguments are still case-folded.
+            r#"contains("EVIL")"#.to_owned(),
+            r#"startsWith("HTTPS://")"#.to_owned(),
+            r#"equals("https://target.example.com")"#.to_owned(),
+        ])
+        .unwrap_or_else(|error| panic!("normalization should succeed: {error}"));
+
+        let [
+            upper_path_deny,
+            lower_path_deny,
+            host_only,
+            url_prefix,
+            exact,
+        ] = result.as_slice()
+        else {
+            panic!("expected exactly five expressions");
+        };
+        assert_eq!(
+            upper_path_deny.argument(),
+            "/EVIL",
+            "path-bearing scheme-less arguments preserve their case verbatim"
+        );
+        assert!(
+            upper_path_deny.matches("https://x.example.com/EVIL"),
+            "the uppercase-path deny must fire on the attacker-controlled uppercase path"
+        );
+        assert!(
+            !upper_path_deny.matches("https://x.example.com/evil"),
+            "a preserved uppercase-path deny must not silently fire on an unclaimed lowercase path"
+        );
+        assert_eq!(lower_path_deny.argument(), "/evil");
+        assert!(
+            lower_path_deny.matches("https://x.example.com/evil"),
+            "a preserved lowercase-path deny still fires on a lowercase request path"
+        );
+        assert_eq!(
+            host_only.argument(),
+            "evil",
+            "host-only scheme-less arguments are still case-folded"
+        );
+        assert!(
+            host_only.matches("https://evil.example.com"),
+            "the host-only deny must still fire against the host-lowercased value"
+        );
+        assert_eq!(url_prefix.argument(), "https://");
+        assert_eq!(exact.argument(), "https://target.example.com");
     }
 
     #[test]
@@ -2554,7 +2757,7 @@ mod tests {
     fn verified_record_rejects_first_revision_with_supersedes() {
         let result = document_validation_result(|document| {
             *document_field(document, "supersedes") =
-                serde_json::json!("tg_123e4567-e89b-12d3-a456-426614174099");
+                serde_json::json!("tg_123e4567-e89b-42d3-a456-426614174099");
         });
 
         assert_eq!(
@@ -2568,7 +2771,7 @@ mod tests {
         let result = document_validation_result(|document| {
             *document_field(document, "revision") = serde_json::json!(2);
             *document_field(document, "supersedes") =
-                serde_json::json!("tg_123e4567-e89b-12d3-a456-426614174000");
+                serde_json::json!("tg_123e4567-e89b-42d3-a456-426614174000");
         });
 
         assert_eq!(result.map(|_| ()), Err(TrustGrantError::SelfSupersession));
@@ -2868,9 +3071,9 @@ mod tests {
         // round-trip through a record: the policy is part of the signed
         // content, so a tampered normalized document cannot claim it.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":2,
             "supersedes":null,
             "supersession_policy":"supersede_previous",
@@ -2964,9 +3167,9 @@ mod tests {
         // conversion (`From<SupersessionPolicy>`) and back through
         // rehydration.
         let json = r#"{
-            "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+            "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
             "version":0,
-            "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+            "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
             "revision":2,
             "supersedes":null,
             "supersession_policy":"supersede_previous",
@@ -3016,22 +3219,20 @@ mod tests {
 
     #[test]
     fn record_conversion_maps_explicit_revocation_required_policy() {
-        // `ExplicitRevocationRequired` has no v0 wire spelling, so the record
-        // conversion maps it (the persisted `SupersessionPolicyRecord` carries
-        // the variant), but rehydration must reject the record: its wire
-        // document cannot describe the claimed policy.
+        // `ExplicitRevocationRequired` has no v0 wire spelling, so the
+        // normalized document can never be the faithful normalization of a
+        // wire document. The constructor now fails fast on the wire-binding
+        // check (a record that would persist only to fail rehydration is
+        // rejected at construction), instead of surviving until rehydration.
         let (grant, wire, canonical) =
             verified_grant_with_policy(SupersessionPolicy::ExplicitRevocationRequired);
-        let record = VerifiedTrustGrantRecord::from_with_integrity_key(
-            &grant,
-            &wire,
-            &canonical,
-            INTEGRITY_KEY,
-        )
-        .unwrap_or_else(|error| panic!("record should construct: {error}"));
-
         assert_eq!(
-            record.try_to_verified_grant_with_integrity_key(INTEGRITY_KEY),
+            VerifiedTrustGrantRecord::from_with_integrity_key(
+                &grant,
+                &wire,
+                &canonical,
+                INTEGRITY_KEY,
+            ),
             Err(TrustGrantError::InvalidPersistedVerifiedGrantRecord(
                 "wire_document"
             ))

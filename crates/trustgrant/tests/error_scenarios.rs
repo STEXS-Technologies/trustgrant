@@ -13,11 +13,12 @@ use trustgrant::{
     AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
     EvaluationDenyReason, EvaluationEngine, EvaluationOutcome, EvaluationRequest,
     InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RequestedCapability, RequestedOperation,
-    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TemplateRef, TrustGrantError, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
+    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
+    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
+    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    VerifiedTrustGrant,
 };
 
 // ---------------------------------------------------------------------------
@@ -25,9 +26,9 @@ use trustgrant::{
 // ---------------------------------------------------------------------------
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -99,14 +100,20 @@ fn fixed_timestamp(
         .unwrap_or_else(|| panic!("fixed timestamp should be valid"))
 }
 
-fn verification_metadata(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -157,12 +164,14 @@ fn signer_binding() -> ResolvedSignerBinding {
 /// Verifies a JSON string using the fake (always-pass) verifier and returns the
 /// verified grant.
 fn verified_grant_from_json(json: &str, revocation_status: RevocationStatus) -> VerifiedTrustGrant {
+    let raw_document = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
         .verify_json_str(
             json,
             &FakeSignatureVerifier,
-            verification_metadata(revocation_status),
+            verification_metadata(raw_document.trustgrant_id.as_str(), revocation_status),
         )
         .unwrap_or_else(|error| panic!("pipeline verification should succeed: {error}"));
 
@@ -271,9 +280,9 @@ fn recognize_request_at(actor: &str, evaluated_at: chrono::DateTime<Utc>) -> Eva
 #[test]
 fn invalid_version_fails_verification() {
     let json = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000001",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000001",
   "version":1,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000002",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000002",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -292,11 +301,17 @@ fn invalid_version_fails_verification() {
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
+    let raw_document = RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
+
     let pipeline = VerificationPipeline::new();
     let result = pipeline.verify_json_str(
         json,
         &FakeSignatureVerifier,
-        verification_metadata(RevocationStatus::Active),
+        verification_metadata(
+            raw_document.trustgrant_id.as_str(),
+            RevocationStatus::Active,
+        ),
     );
 
     let err = match result {
@@ -370,11 +385,16 @@ fn revoked_grant_evaluation_denied() {
 
 #[test]
 fn signature_verification_failure_returns_error() {
+    let raw_document = RawTrustGrantDocument::parse_json_str(VALID_TRUSTGRANT_JSON)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     let pipeline = VerificationPipeline::new();
     let result = pipeline.verify_json_str(
         VALID_TRUSTGRANT_JSON,
         &AlwaysFailSignatureVerifier,
-        verification_metadata(RevocationStatus::Active),
+        verification_metadata(
+            raw_document.trustgrant_id.as_str(),
+            RevocationStatus::Active,
+        ),
     );
 
     let err = match result {
@@ -519,9 +539,9 @@ fn operation_deny_list_overlap_rejected_at_validation() {
     // An operation listed in BOTH allow and deny is rejected at validation
     // (the engine checks deny first, so the overlap would silently deny).
     let json = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000010",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000010",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000011",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000011",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -560,9 +580,9 @@ fn missing_mint_context_evaluation_denied() {
     // Grant with minting constraints but request uses Mint capability
     // without providing a MintContext.
     let json = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000020",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000020",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000021",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000021",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -637,9 +657,9 @@ fn missing_mint_context_evaluation_denied() {
 
 /// Mint-enabled grant without audience principal scope (mint=true, "create" operation).
 const MINT_WITHOUT_PRINCIPAL_SCOPE_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000030",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000030",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000031",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000031",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -705,9 +725,9 @@ fn unverified_selectors_denies_mint() {
 
 /// Grant where the audience entry has an explicit deny matching the audience.
 const AUDIENCE_DENIED_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000040",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000040",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000041",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000041",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -746,9 +766,9 @@ fn audience_denied_evaluation_denied() {
 
 /// Grant where the audience entry's principal scope has an explicit deny.
 const AUDIENCE_PRINCIPAL_DENIED_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000050",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000050",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000051",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000051",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -789,9 +809,9 @@ fn audience_principal_denied_evaluation_denied() {
 /// context in the request. There is no audience scope so the request with an
 /// empty principal context reaches the minting-constraint check.
 const MISSING_AUDIENCE_PRINCIPAL_CONTEXT_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000060",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000060",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000061",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000061",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -867,7 +887,10 @@ fn stale_revocation_at_verification_level() {
     let checked_at = fixed_timestamp(2026, 4, 5, 12, 0, 0);
     let verified_at = fixed_timestamp(2026, 4, 7, 12, 0, 0);
 
-    let record = RevocationRecord::new(
+    let record = RevocationRecord::for_grant(
+        "tg_123e4567-e89b-42d3-a456-426614174000"
+            .parse()
+            .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
         RevocationStatus::Active,
         RevocationSourceKind::Api,
         ProofFinality::Observed,
@@ -903,9 +926,9 @@ fn stale_revocation_at_verification_level() {
 /// Grant with post_revocation_effect = "block_minting_only", revocable,
 /// mint capability enabled, and both "recognize" and "create" operations.
 const BLOCK_MINTING_ONLY_JSON: &str = r#"{
-  "trustgrant_id":"tg_00000000-0000-0000-0000-000000000070",
+  "trustgrant_id":"tg_00000000-0000-4000-8000-000000000070",
   "version":0,
-  "grant_series_id":"tgs_00000000-0000-0000-0000-000000000071",
+  "grant_series_id":"tgs_00000000-0000-4000-8000-000000000071",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -926,12 +949,17 @@ const BLOCK_MINTING_ONLY_JSON: &str = r#"{
 
 #[test]
 fn block_minting_only_survives_verification_and_denies_mint() {
+    let raw_document = RawTrustGrantDocument::parse_json_str(BLOCK_MINTING_ONLY_JSON)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     let pipeline = VerificationPipeline::new();
     let artifacts = pipeline
         .verify_json_str(
             BLOCK_MINTING_ONLY_JSON,
             &FakeSignatureVerifier,
-            verification_metadata(RevocationStatus::Revoked),
+            verification_metadata(
+                raw_document.trustgrant_id.as_str(),
+                RevocationStatus::Revoked,
+            ),
         )
         .unwrap_or_else(|error| {
             panic!("verification should succeed with block_minting_only: {error}")

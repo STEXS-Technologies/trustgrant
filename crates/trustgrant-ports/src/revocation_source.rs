@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn mock_revocation_returns_missing_proof() {
         let source = MockRevocation;
-        let id = "tg_123e4567-e89b-12d3-a456-426614174000"
+        let id = "tg_123e4567-e89b-42d3-a456-426614174000"
             .parse::<TrustGrantId>()
             .unwrap_or_else(|error| panic!("failed to parse TrustGrantId: {error}"));
         let result = source.check_revocation(&id);

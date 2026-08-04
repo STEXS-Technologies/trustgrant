@@ -238,10 +238,10 @@ pub enum MutationAuthorizationError {
     /// counters were sourced from the authoritative inventory store, so
     /// honoring them would let a caller reset `max_total`/`max_per_user` to
     /// zero-consumed on every attempt. Constrained-mint adapters must supply
-    /// authoritative counters through the sanctioned public channel —
-    /// [`EvaluationRequest::with_runtime_mint_context`] called from within
-    /// their own `AtomicInventoryExecutor` transaction with counters read from
-    /// their own inventory store — rather than through this boundary.
+    /// authoritative counters through the sanctioned public entry —
+    /// [`EvaluationEngine::authorize_mutation_with_counters`] — whose counter
+    /// closure MUST read them from the adapter's own inventory store inside
+    /// its `AtomicInventoryExecutor` transaction.
     UntrustedMintContext,
 }
 
@@ -282,9 +282,11 @@ impl EvaluationEngine {
     ///   inventory store, so honoring them would let a caller reset the mint
     ///   quotas on every attempt (returns
     ///   [`MutationAuthorizationError::UntrustedMintContext`]). Adapt
-    ///   constrained mints by injecting authoritative counters through
-    ///   [`EvaluationRequest::with_runtime_mint_context`] inside an
-    ///   [`AtomicInventoryExecutor`] transaction instead.
+    ///   constrained mints through
+    ///   [`EvaluationEngine::authorize_mutation_with_counters`] instead, which
+    ///   takes authoritative counters from an adapter-supplied closure that
+    ///   MUST read them from the adapter's own inventory store inside its
+    ///   `AtomicInventoryExecutor` transaction.
     ///
     /// # Not a complete adapter boundary
     ///
@@ -295,11 +297,11 @@ impl EvaluationEngine {
     ///   reference executor), so an already-resolved intent returns
     ///   `Duplicate` even when the retry's envelope has since expired. Adapters
     ///   must perform their own idempotency lookup around this call.
-    /// - Constrained-mint adapters MUST inject authoritative counters through a
-    ///   trusted channel — [`EvaluationRequest::with_runtime_mint_context`]
-    ///   called with counters read from their own inventory store, at execution
-    ///   time inside their `AtomicInventoryExecutor` implementation — rather
-    ///   than through this method.
+    /// - Constrained-mint adapters MUST supply authoritative counters through
+    ///   [`EvaluationEngine::authorize_mutation_with_counters`] — a closure
+    ///   that reads them from their own inventory store at execution time
+    ///   inside their `AtomicInventoryExecutor` implementation — rather than
+    ///   through this method.
     ///
     /// # Errors
     ///
@@ -338,6 +340,116 @@ impl EvaluationEngine {
             self.evaluate_authorized(grant, &evaluation_request),
         ))
     }
+
+    /// Authorizes a state-changing request with authoritative mint counters
+    /// supplied by the adapter's own inventory store.
+    ///
+    /// # Trust boundary
+    ///
+    /// This is the public entry point for constrained-mint adapters. It MUST
+    /// be called only from inside an
+    /// [`AtomicInventoryExecutor::authorize_and_execute`] transaction, from
+    /// the adapter's own code. The `counters` closure MUST read the current
+    /// total and per-user mint counts from the adapter's OWN authoritative
+    /// inventory store in the same transaction (e.g. `SELECT ... FOR UPDATE`),
+    /// and its output is trusted as authoritative: it is used as-is for
+    /// mint-constraint evaluation. The adapter must also apply the mutation
+    /// and advance its counters in that same transaction, matching the
+    /// reference executor's check-and-apply flow — the crate never applies a
+    /// mutation from a standalone authorization.
+    ///
+    /// Contrast with [`MutationAuthorizationError::UntrustedMintContext`]:
+    /// [`authorize_mutation`](Self::authorize_mutation) refuses
+    /// caller-supplied counters because it cannot attest their provenance.
+    /// This method makes the provenance explicit by requiring the adapter's
+    /// closure to source them from its own store, which is exactly what the
+    /// reference executor does internally.
+    ///
+    /// # Counter semantics
+    ///
+    /// - Any mint context carried on the request is OVERRIDDEN: the closure's
+    ///   counters win, so a caller cannot reset `max_total`/`max_per_user` to
+    ///   zero-consumed by fabricating a request-carried [`MintContext`].
+    /// - Only the request's carried `requested_quantity` is honored
+    ///   (defaulting to 1 when the request carries no mint context).
+    ///
+    /// # Envelope contract
+    ///
+    /// The same actor and envelope-expiry preconditions as
+    /// [`authorize_mutation`](Self::authorize_mutation) apply verbatim:
+    ///
+    /// - the request must carry an authenticated actor
+    ///   ([`MutationRequest::with_actor`]);
+    /// - the request must carry an envelope expiry
+    ///   ([`MutationRequest::with_envelope_expiry`]) that is not already past
+    ///   relative to this process's clock;
+    /// - the request is evaluated at `Utc::now()` — the caller-supplied
+    ///   `evaluated_at` is re-stamped so a backdated request cannot widen the
+    ///   grant's time window or bypass revocation-freshness checks.
+    ///
+    /// Idempotency lookup MUST precede this call (matching the reference
+    /// executor), so an already-resolved intent returns `Duplicate` even when
+    /// the retry's envelope has since expired — time must not mask
+    /// idempotency.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MutationAuthorizationError`] when the request does not carry
+    /// an actor, does not carry an envelope expiry, or the envelope has
+    /// already expired.
+    pub fn authorize_mutation_with_counters<F>(
+        self,
+        grant: &VerifiedTrustGrant,
+        request: &MutationRequest,
+        counters: F,
+    ) -> Result<MutationAuthorization, MutationAuthorizationError>
+    where
+        F: FnOnce(&VerifiedTrustGrant, &MutationRequest) -> MintContext,
+    {
+        if request.actor().is_none() {
+            return Err(MutationAuthorizationError::MissingActor);
+        }
+        let Some(envelope_expires_at) = request.envelope_expires_at() else {
+            return Err(MutationAuthorizationError::MissingEnvelopeExpiry);
+        };
+        if envelope_expires_at < Utc::now() {
+            return Err(MutationAuthorizationError::ExpiredEnvelope);
+        }
+
+        // Mirror the reference executor (execution.rs:783-807): the closure's
+        // authoritative counters override any carried mint context, while the
+        // carried requested_quantity is preserved.
+        let quantity = request
+            .request()
+            .mint_context()
+            .map(|ctx| ctx.requested_quantity())
+            .unwrap_or(1);
+        let mc = authoritative_mint_context(counters(grant, request), quantity);
+
+        // Re-stamp evaluated_at with the executor's trusted clock, inject the
+        // authoritative counters, and evaluate through the crate-internal
+        // authorized entry (which bypasses the public `evaluate` F5 guard).
+        let evaluation_request = request
+            .request()
+            .clone()
+            .with_runtime_mint_context(mc)
+            .with_evaluated_at(Utc::now());
+        Ok(MutationAuthorization::new(
+            request,
+            self.evaluate_authorized(grant, &evaluation_request),
+        ))
+    }
+}
+
+/// Rebuilds an authoritative mint context with the carried requested quantity
+/// preserved.
+///
+/// The `quantity` is guaranteed ≥ 1 by the [`MintContext`] type invariant
+/// (the default is 1 and `with_quantity` rejects 0), so the rebuild cannot
+/// fail. Mirrors the reference executor's counter-injection logic.
+#[allow(clippy::unwrap_used, clippy::unwrap_in_result)]
+fn authoritative_mint_context(base: MintContext, quantity: u64) -> MintContext {
+    base.with_quantity(quantity).unwrap()
 }
 
 /// Result of attempting one mutation in an atomic execution boundary.
@@ -405,52 +517,55 @@ pub enum AtomicExecutionResult<T> {
 ///
 /// - perform their idempotency lookup around it (check 4) before consulting
 ///   the envelope;
-/// - for constrained mint grants, inject authoritative mint counters from
-///   their OWN inventory store inside the transaction (as the reference
-///   executor does), rather than relying on caller-supplied counters. The
-///   sanctioned public channel is
-///   [`EvaluationRequest::with_runtime_mint_context`], which MUST be called
-///   from within an executor boundary with counters read from the adapter's
-///   own store. A caller who sets a mint context on a request cannot consume
-///   it elsewhere: the read-only [`EvaluationEngine::evaluate`] path denies
-///   mint-shaped requests, and `authorize_mutation` rejects mint requests
-///   that carry a caller-supplied [`MintContext`] with
+/// - for constrained mint grants, authorize through
+///   [`EvaluationEngine::authorize_mutation_with_counters`], which takes the
+///   authoritative mint counters from an adapter-supplied closure rather than
+///   from the request. The closure MUST read the current total and per-user
+///   mint counts from the adapter's OWN inventory store in the same
+///   transaction, matching the reference executor's check-and-apply flow. The
+///   request-only [`EvaluationRequest::with_runtime_mint_context`] setter is
+///   intentionally unconsumable on its own: the read-only
+///   [`EvaluationEngine::evaluate`] path denies any request carrying a mint
+///   context ([`EvaluationDenyReason::MutationRequiresExecutor`]), and
+///   `authorize_mutation` rejects request-carried [`MintContext`] with
 ///   [`MutationAuthorizationError::UntrustedMintContext`] because it cannot
 ///   attest their provenance.
 ///
-/// # Example: injecting authoritative counters
+/// # Example: the full constrained-mint adapter flow
 ///
-/// A constrained-mint adapter reads its authoritative counters inside the
-/// transaction and hands them to the engine through the sanctioned channel:
+/// Inside [`AtomicInventoryExecutor::authorize_and_execute`], a
+/// constrained-mint adapter reads its authoritative counters from its OWN
+/// store, authorizes with a closure over them, applies the mutation, and
+/// advances the counters — all in the same transaction:
 ///
 /// ```rust
 /// use trustgrant_evaluate::{
-///     EvaluationRequest, MintContext, MutationRequest, RequestedCapability,
-///     RequestedOperation,
+///     EvaluationEngine, MintContext, MutationAuthorization, MutationRequest,
 /// };
-/// # use trustgrant_domain::AuthorityId;
-/// # use trustgrant_evaluate::{ResourceBinding, ResourceContext, TemplateRef};
-/// # use chrono::Utc;
+/// use trustgrant_verify::VerifiedTrustGrant;
+///
 /// // Inside `AtomicInventoryExecutor::authorize_and_execute`:
-/// fn inject(mutation: &MutationRequest, total: u64, per_user: u64) -> EvaluationRequest {
-///     // `total`/`per_user` MUST be read from the adapter's OWN inventory
-///     // store in the same transaction (e.g. SELECT ... FOR UPDATE).
-///     mutation
-///         .request()
-///         .clone()
-///         .with_runtime_mint_context(MintContext::new(total, per_user))
+/// fn authorize_constrained_mint(
+///     grant: &VerifiedTrustGrant,
+///     mutation: &MutationRequest,
+///     authoritative_total: u64,
+///     authoritative_per_user: u64,
+/// ) -> MutationAuthorization {
+///     // `authoritative_total`/`authoritative_per_user` MUST have been read
+///     // from the adapter's OWN inventory store in the same transaction
+///     // (e.g. SELECT ... FOR UPDATE) — they are the authoritative counter
+///     // state handed to the engine.
+///     let authorization = EvaluationEngine::new()
+///         .authorize_mutation_with_counters(grant, mutation, |_grant, _mutation| {
+///             MintContext::new(authoritative_total, authoritative_per_user)
+///         })
+///         .expect("the adapter enforces the actor/envelope preconditions");
+///     // Apply the mutation, then advance the counters, in the same
+///     // transaction. The engine never applies a mutation from a standalone
+///     // authorization — the returned MutationAuthorization is a decision
+///     // record the adapter persists alongside the mutation.
+///     authorization
 /// }
-/// # let origin = AuthorityId::new("https://issuer.example.com").unwrap();
-/// # let mut resource = ResourceContext::new("item").unwrap();
-/// # let req = EvaluationRequest::new(
-/// #     RequestedOperation::Capability(RequestedCapability::Mint),
-/// #     ResourceBinding::Mint(TemplateRef::new_typed(origin, "sword-v1").unwrap()),
-/// #     AuthorityId::new("https://target.example.com").unwrap(),
-/// #     AuthorityId::new("https://audience.example.com").unwrap(),
-/// #     resource, Utc::now(),
-/// # ).unwrap().with_intent_id(trustgrant_evaluate::IntentId::generate());
-/// # let mutation = MutationRequest::try_from(req).unwrap();
-/// # let _ = inject(&mutation, 3, 1);
 /// ```
 pub trait AtomicInventoryExecutor {
     /// The transaction context supplied to the mutation callback.
@@ -977,9 +1092,9 @@ mod tests {
             r#"{"allow":["recognize"],"deny":null}"#
         };
         let document = r#"{
-              "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174000",
+              "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
               "version":0,
-              "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174001",
+              "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174001",
               "revision":1,
               "supersedes":null,
               "supersession_policy":"coexist",
@@ -2091,6 +2206,257 @@ mod tests {
                  (attempt {index})"
             );
         }
+    }
+
+    // ── F1b: authorize_mutation_with_counters is the sanctioned constrained-mint
+    // ── entry — the adapter's closure supplies authoritative counters ────────
+
+    /// Builds a mint mutation WITHOUT actor or envelope, so tests can exercise
+    /// the envelope preconditions of `authorize_mutation_with_counters`.
+    fn mint_mutation_base(intent_id: &str) -> MutationRequest {
+        let intent_id = IntentId::new(intent_id).expect("intent id should be valid");
+        let mut request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Mint),
+            ResourceBinding::Mint(
+                TemplateRef::new_typed(authority("https://issuer.example.com"), "sword-v1")
+                    .expect("template ref should be valid"),
+            ),
+            authority("https://target.example.com"),
+            authority("https://audience.example.com"),
+            resource_context(),
+            timestamp(),
+        )
+        .expect("request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("principal should be valid");
+        MutationRequest::try_from(request.with_intent_id(intent_id).verify_selectors())
+            .expect("mutation should be valid")
+    }
+
+    /// Builds a mint mutation carrying a caller-asserted mint context (plus
+    /// actor and a future envelope), so tests can prove the closure's
+    /// authoritative counters override the carried values.
+    fn mint_mutation_with_carried_context(
+        intent_id: &str,
+        mint_context: MintContext,
+    ) -> MutationRequest {
+        let intent_id = IntentId::new(intent_id).expect("intent id should be valid");
+        let mut request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Mint),
+            ResourceBinding::Mint(
+                TemplateRef::new_typed(authority("https://issuer.example.com"), "sword-v1")
+                    .expect("template ref should be valid"),
+            ),
+            authority("https://target.example.com"),
+            authority("https://audience.example.com"),
+            resource_context(),
+            timestamp(),
+        )
+        .expect("request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("principal should be valid");
+        MutationRequest::try_from(
+            request
+                .with_intent_id(intent_id)
+                .with_mint_context_for_testing(mint_context)
+                .verify_selectors(),
+        )
+        .expect("mutation should be valid")
+        .with_actor(actor())
+        .with_envelope_expiry(envelope_expiry())
+    }
+
+    #[test]
+    fn authorize_mutation_with_counters_enforces_envelope_preconditions() {
+        let grant = verified_grant(true, 1);
+        let engine = EvaluationEngine::new();
+
+        // Missing actor.
+        let result = engine.authorize_mutation_with_counters(
+            &grant,
+            &mint_mutation_base("amwc-no-actor"),
+            |_, _| MintContext::new(0, 0),
+        );
+        assert_eq!(
+            result,
+            Err(MutationAuthorizationError::MissingActor),
+            "authorize_mutation_with_counters must reject an unaudited mutation"
+        );
+
+        // Missing envelope expiry.
+        let mutation = mint_mutation_base("amwc-no-envelope").with_actor(actor());
+        let result = engine
+            .authorize_mutation_with_counters(&grant, &mutation, |_, _| MintContext::new(0, 0));
+        assert_eq!(
+            result,
+            Err(MutationAuthorizationError::MissingEnvelopeExpiry),
+            "authorize_mutation_with_counters must reject a time-unbounded mutation"
+        );
+
+        // Expired envelope.
+        let mutation = mint_mutation_base("amwc-expired")
+            .with_actor(actor())
+            .with_envelope_expiry(
+                Utc::now()
+                    .checked_sub_signed(chrono::Duration::hours(1))
+                    .expect("envelope expiry should not underflow"),
+            );
+        let result = engine
+            .authorize_mutation_with_counters(&grant, &mutation, |_, _| MintContext::new(0, 0));
+        assert_eq!(
+            result,
+            Err(MutationAuthorizationError::ExpiredEnvelope),
+            "authorize_mutation_with_counters must reject an expired envelope"
+        );
+    }
+
+    #[test]
+    fn authorize_mutation_with_counters_honors_closure_counters() {
+        // The adapter's closure output is authoritative: (1,0) against a
+        // max_total=1 grant must be denied at the quota boundary, while (0,0)
+        // is allowed. A caller must not be able to claim zero-consumed
+        // counters forever.
+        let grant = verified_grant(true, 1);
+        let engine = EvaluationEngine::new();
+
+        let at_limit = engine
+            .authorize_mutation_with_counters(&grant, &mint_mutation("amwc-at-limit"), |_, _| {
+                MintContext::new(1, 0)
+            })
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert_eq!(
+            at_limit.outcome().decision().deny_reason(),
+            Some(EvaluationDenyReason::MintTotalLimitReached),
+            "authoritative counters at the max_total boundary must deny the mint"
+        );
+
+        let under_limit = engine
+            .authorize_mutation_with_counters(&grant, &mint_mutation("amwc-under-limit"), |_, _| {
+                MintContext::new(0, 0)
+            })
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert!(
+            under_limit.outcome().decision().is_allowed(),
+            "authoritative zero-consumed counters must allow the first mint"
+        );
+    }
+
+    #[test]
+    fn authorize_mutation_with_counters_overrides_carried_counters() {
+        // F1b probe: the request carries a fabricated (0,0) mint context, but
+        // the closure's authoritative counters (1,0) must win — otherwise a
+        // caller could reset the quota by fabricating request-carried
+        // counters.
+        let grant = verified_grant(true, 1);
+        let engine = EvaluationEngine::new();
+
+        let carried_zero =
+            mint_mutation_with_carried_context("amwc-carried-zero", MintContext::new(0, 0));
+        let authorization = engine
+            .authorize_mutation_with_counters(&grant, &carried_zero, |_, _| MintContext::new(1, 0))
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert_eq!(
+            authorization.outcome().decision().deny_reason(),
+            Some(EvaluationDenyReason::MintTotalLimitReached),
+            "the closure's authoritative counters must override the carried (0,0) context"
+        );
+
+        // The closure's output is honored as-is: with the closure returning
+        // (0,0) the same request is allowed even though it carries (1,0).
+        let carried_at_limit =
+            mint_mutation_with_carried_context("amwc-carried-at-limit", MintContext::new(1, 0));
+        let authorization = engine
+            .authorize_mutation_with_counters(&grant, &carried_at_limit, |_, _| {
+                MintContext::new(0, 0)
+            })
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert!(
+            authorization.outcome().decision().is_allowed(),
+            "the closure's authoritative counters must override the carried (1,0) context"
+        );
+    }
+
+    #[test]
+    fn authorize_mutation_with_counters_honors_carried_quantity() {
+        // Only the carried requested_quantity is honored from the request: a
+        // quantity of 2 against max_total=1 must be denied even when the
+        // closure reports zero-consumed counters.
+        let grant = verified_grant(true, 1);
+        let engine = EvaluationEngine::new();
+
+        let quantity_two = mint_mutation_with_carried_context(
+            "amwc-qty-two",
+            MintContext::new(0, 0)
+                .with_quantity(2)
+                .expect("quantity should be valid"),
+        );
+        let authorization = engine
+            .authorize_mutation_with_counters(&grant, &quantity_two, |_, _| MintContext::new(0, 0))
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert_eq!(
+            authorization.outcome().decision().deny_reason(),
+            Some(EvaluationDenyReason::MintTotalLimitReached),
+            "the carried requested_quantity must be honored (0 + 2 > max_total=1)"
+        );
+
+        let quantity_one =
+            mint_mutation_with_carried_context("amwc-qty-one", MintContext::new(0, 0));
+        let authorization = engine
+            .authorize_mutation_with_counters(&grant, &quantity_one, |_, _| MintContext::new(0, 0))
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert!(
+            authorization.outcome().decision().is_allowed(),
+            "quantity 1 with zero-consumed counters must be allowed"
+        );
+    }
+
+    #[test]
+    fn authorize_mutation_with_counters_re_stamps_evaluated_at() {
+        // The grant window starts 2026-04-07T12:00:00Z. A backdated
+        // evaluated_at before that bound must be re-stamped to the trusted
+        // clock, otherwise the mint would be denied with NotYetValid.
+        let grant = verified_grant(true, 1);
+        let intent_id = IntentId::new("amwc-backdated").expect("intent id should be valid");
+        let mut request = EvaluationRequest::new(
+            RequestedOperation::Capability(RequestedCapability::Mint),
+            ResourceBinding::Mint(
+                TemplateRef::new_typed(authority("https://issuer.example.com"), "sword-v1")
+                    .expect("template ref should be valid"),
+            ),
+            authority("https://target.example.com"),
+            authority("https://audience.example.com"),
+            resource_context(),
+            Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0)
+                .single()
+                .expect("fixed timestamp should be valid"),
+        )
+        .expect("request should be valid");
+        request
+            .insert_audience_principal_selector("actor", "player-123")
+            .expect("principal should be valid");
+        let mutation =
+            MutationRequest::try_from(request.with_intent_id(intent_id).verify_selectors())
+                .expect("mutation should be valid")
+                .with_actor(actor())
+                .with_envelope_expiry(envelope_expiry());
+
+        let authorization = EvaluationEngine::new()
+            .authorize_mutation_with_counters(&grant, &mutation, |_, _| MintContext::new(0, 0))
+            .expect("authorize_mutation_with_counters should pass envelope checks");
+        assert!(
+            authorization.outcome().decision().is_allowed(),
+            "the backdated evaluated_at must be re-stamped to the trusted clock"
+        );
+        assert!(
+            authorization.request().evaluated_at()
+                > Utc
+                    .with_ymd_and_hms(2026, 4, 7, 0, 0, 0)
+                    .single()
+                    .expect("fixed timestamp should be valid"),
+            "the recorded evaluated_at must be the executor's clock, not the backdated value"
+        );
     }
 
     // ── F2: evicted applied intents remain idempotent via tombstones ────

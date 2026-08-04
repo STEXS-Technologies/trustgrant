@@ -26,12 +26,12 @@ use trustgrant::{
     AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
     CustomOperationName, EvaluationDenyReason, EvaluationEngine, EvaluationOutcome,
     EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantDraft,
-    TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerifiedRevocationState,
+    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
+    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
+    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
+    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata,
+    VerificationPipeline, VerificationPosture, VerifiedRevocationState,
 };
 
 // ---------------------------------------------------------------------------
@@ -125,14 +125,20 @@ fn verification_metadata_non_revocable() -> VerificationMetadata {
     )
 }
 
-fn verification_metadata_revocable(revocation_status: RevocationStatus) -> VerificationMetadata {
+fn verification_metadata_revocable(
+    trustgrant_id: &str,
+    revocation_status: RevocationStatus,
+) -> VerificationMetadata {
     VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0),
         VerificationPosture::Online,
         signer_binding(),
         ownership_record(),
         VerifiedRevocationState::Checked(
-            RevocationRecord::new(
+            RevocationRecord::for_grant(
+                trustgrant_id
+                    .parse()
+                    .unwrap_or_else(|error| panic!("grant id should parse: {error}")),
                 revocation_status,
                 RevocationSourceKind::Api,
                 ProofFinality::Observed,
@@ -144,6 +150,15 @@ fn verification_metadata_revocable(revocation_status: RevocationStatus) -> Verif
             .unwrap_or_else(|error| panic!("revocation record should be valid: {error}")),
         ),
     )
+}
+
+/// Extracts the trustgrant_id a generated grant JSON carries, so the
+/// revocation record used at verification can be bound to the same grant.
+fn grant_id_from_json(json: &str) -> String {
+    RawTrustGrantDocument::parse_json_str(json)
+        .unwrap_or_else(|error| panic!("raw document should parse: {error}"))
+        .trustgrant_id
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -656,7 +671,10 @@ fn issue_verify_evaluate_recognize_revoked_denied() {
         .verify_json_str(
             &grant_json,
             &FakeSignatureVerifier,
-            verification_metadata_revocable(RevocationStatus::Revoked),
+            verification_metadata_revocable(
+                &grant_id_from_json(&grant_json),
+                RevocationStatus::Revoked,
+            ),
         )
         .unwrap_or_else(|error| panic!("verification should succeed: {error}"));
     let verified_grant = artifacts.verified_grant();
@@ -753,7 +771,10 @@ fn revoked_grant_with_block_minting_only_allows_recognize() {
         .verify_json_str(
             &grant_json,
             &FakeSignatureVerifier,
-            verification_metadata_revocable(RevocationStatus::Revoked),
+            verification_metadata_revocable(
+                &grant_id_from_json(&grant_json),
+                RevocationStatus::Revoked,
+            ),
         )
         .unwrap_or_else(|error| panic!("verification should succeed: {error}"));
     let verified_grant = artifacts.verified_grant();

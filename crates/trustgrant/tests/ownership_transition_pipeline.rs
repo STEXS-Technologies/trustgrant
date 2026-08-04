@@ -81,9 +81,9 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_TRUSTGRANT_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174300",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174300",
   "version":0,
-  "grant_series_id":"tgs_123e4567-e89b-12d3-a456-426614174301",
+  "grant_series_id":"tgs_123e4567-e89b-42d3-a456-426614174301",
   "revision":1,
   "supersedes":null,
   "supersession_policy":"coexist",
@@ -103,9 +103,9 @@ const SUCCESSOR_TRUSTGRANT_JSON: &str = r#"{
 }"#;
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
-  "transition_id":"tgt_123e4567-e89b-12d3-a456-426614174400",
+  "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174400",
   "version":0,
-  "transition_series_id":"tgts_123e4567-e89b-12d3-a456-426614174401",
+  "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174401",
   "revision":1,
   "supersedes_transition_id":null,
   "origin_authority":"https://origin.example.com",
@@ -119,7 +119,7 @@ const OWNERSHIP_TRANSITION_JSON: &str = r#"{
 }"#;
 
 const SUCCESSOR_REVOCATION_JSON: &str = r#"{
-  "trustgrant_id":"tg_123e4567-e89b-12d3-a456-426614174300",
+  "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174300",
   "status":"active",
   "checked_at":"2026-04-07T12:30:00Z"
 }"#;
@@ -501,7 +501,7 @@ fn ownership_pipeline_bundle() -> TrustGrantProofBundle {
         .unwrap_or_else(|error| panic!("revocation proof should insert: {error}"));
     proof_bundle
         .insert_ownership_transition_chain(
-            "tg_123e4567-e89b-12d3-a456-426614174300"
+            "tg_123e4567-e89b-42d3-a456-426614174300"
                 .parse()
                 .unwrap_or_else(|error| panic!("trustgrant id should parse: {error}")),
             vec![
