@@ -58,7 +58,7 @@ kani-proofs/                — Kani formal verification harnesses
 
 ## Status
 
-**v0.1.0** — Experimental. The protocol is intentionally expressive to explore
+**v0.2.0** — Experimental. The protocol is intentionally expressive to explore
 real-world needs before stabilizing v1.
 
 ## License

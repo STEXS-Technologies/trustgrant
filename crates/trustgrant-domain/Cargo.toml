@@ -1,6 +1,6 @@
 [package]
 name = "trustgrant-domain"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 description = "Core domain types for the TrustGrant protocol (authority IDs, selector kinds, principal IDs, operation names)"
 license.workspace = true
@@ -11,7 +11,7 @@ categories.workspace = true
 [dependencies]
 chrono.workspace = true
 serde.workspace = true
-trustgrant-error = { path = "../trustgrant-error", version = "0.1.0" }
+trustgrant-error = { path = "../trustgrant-error", version = "0.2.0" }
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "js"] }
 
