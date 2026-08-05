@@ -3,6 +3,8 @@ use base64::Engine as _;
 use chrono::{Duration, Utc};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use libfuzzer_sys::fuzz_target;
+use std::borrow::Cow;
+use std::sync::OnceLock;
 use trustgrant::{
     AuthorityKeyRecord, CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord,
     ProofFinality, RawTrustGrantDocument, ResolvedSignerBinding, RevocationRecord,
@@ -21,13 +23,37 @@ fn verifying_key() -> VerifyingKey {
     signing_key().verifying_key()
 }
 
+/// Returns the tracked hand-crafted seed grant JSON from `fuzz/seeds/` when
+/// the fuzzer starts with an empty input (e.g. a fresh checkout or CI run
+/// whose generated `fuzz/corpus/` is absent). The seed is a known-good
+/// revocable grant, so the revocable-record round-trip and tamper paths are
+/// still reached even with no corpus to bootstrap from. Non-empty fuzzer
+/// input is always used as-is.
+fn grant_input<'a>(data: &'a [u8]) -> Cow<'a, [u8]> {
+    if !data.is_empty() {
+        return Cow::Borrowed(data);
+    }
+    static SEED: OnceLock<Vec<u8>> = OnceLock::new();
+    Cow::Owned(
+        SEED.get_or_init(|| {
+            std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/seeds/fuzz_verified_record/revocable_grant.json"
+            ))
+            .unwrap_or_default()
+        })
+        .clone(),
+    )
+}
+
 /// Parses fuzzer bytes as a raw document, signs its canonical bytes with a
 /// real ed25519 keypair, and returns the original wire document, the validated
 /// document, and the canonical bytes that were signed.
 fn sign_and_validate(
     data: &[u8],
 ) -> Option<(ValidatedTrustGrantDocument, RawTrustGrantDocument, Vec<u8>)> {
-    let json = std::str::from_utf8(data).ok()?;
+    let input = grant_input(data);
+    let json = std::str::from_utf8(input.as_ref()).ok()?;
     let mut raw = RawTrustGrantDocument::parse_json_str(json).ok()?;
     let canonical = canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785).ok()?;
     let signature = signing_key().sign(canonical.as_slice());

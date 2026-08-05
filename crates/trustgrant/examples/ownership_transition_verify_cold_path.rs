@@ -16,7 +16,7 @@ const ORIGIN_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"origin-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-origin-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }
@@ -34,7 +34,7 @@ const SUCCESSOR_DISCOVERY_JSON: &str = r#"{
     {
       "key_id":"successor-key-1",
       "algorithm":"ed25519",
-      "public_key":"base64-successor-public-key",
+      "public_key":"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
       "not_before":"2026-01-01T00:00:00Z",
       "not_after":"2027-01-01T00:00:00Z"
     }

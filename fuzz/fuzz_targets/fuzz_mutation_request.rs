@@ -1,6 +1,9 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use chrono::{Duration, Utc};
 
 use trustgrant::{
@@ -19,9 +22,31 @@ use trustgrant::{
 /// runs.
 const VALID_ED25519_KEY: &str = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
 
+/// Returns the tracked hand-crafted seed grant JSON from `fuzz/seeds/` when
+/// the fuzzer starts with an empty input (e.g. a fresh checkout or CI run
+/// whose generated `fuzz/corpus/` is absent). The seed is a known-good
+/// mint-capable grant, so the mint-constraint path is still reached even with
+/// no corpus to bootstrap from. Non-empty fuzzer input is always used as-is.
+fn grant_input<'a>(data: &'a [u8]) -> Cow<'a, [u8]> {
+    if !data.is_empty() {
+        return Cow::Borrowed(data);
+    }
+    static SEED: OnceLock<Vec<u8>> = OnceLock::new();
+    Cow::Owned(
+        SEED.get_or_init(|| {
+            std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/seeds/fuzz_mutation_request/mint_capable_grant.json"
+            ))
+            .unwrap_or_default()
+        })
+        .clone(),
+    )
+}
+
 // Helper: build a VerifiedTrustGrant from fuzzer data
 fn build_grant(data: &[u8]) -> Option<VerifiedTrustGrant> {
-    let raw = RawTrustGrantDocument::parse_json_bytes(data).ok()?;
+    let raw = RawTrustGrantDocument::parse_json_bytes(grant_input(data).as_ref()).ok()?;
     let validated = ValidatedTrustGrantDocument::try_from(raw.clone()).ok()?;
 
     let now = Utc::now();

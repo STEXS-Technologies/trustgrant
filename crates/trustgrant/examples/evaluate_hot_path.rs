@@ -26,7 +26,7 @@ const VALID_TRUSTGRANT_JSON: &str = r#"{
   "key_id":"root-key-1",
   "target_scope":{"all":false,"allow":[{"kind":"authority","all":false,"values":["https://target.example.com"],"expressions":null}],"deny":null},
   "capabilities":{"recognize":true,"mint":false},
-  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":null}],
+  "default_audience_scope":[{"authority_id":"https://audience.example.com","scope":{"all":true,"allow":null,"deny":null},"principal_scope":{"all":true,"allow":null,"deny":null}}],
   "resource_scope":{"types":{"item":{"all":false,"allow":[{"kind":"namespace","all":false,"values":["weapons"],"expressions":null}],"deny":null,"capabilities":{"recognize":true,"mint":false},"constraints":{"minting":{"max_total":10,"max_per_user":1},"audience_scope":null},"operations":{"allow":["recognize"],"deny":null}}}},
   "global_constraints":{"time":{"not_before":"2026-04-07T12:00:00Z","not_after":"2026-04-08T12:00:00Z"}},
   "revocation":{"revocable":true,"revocation_endpoint":"https://issuer.example.com/revocation","post_revocation_effect":"block_all"},
@@ -97,6 +97,10 @@ fn verified_grant() -> Result<VerifiedTrustGrant, EvaluateHotPathError> {
 }
 
 fn verification_metadata() -> Result<VerificationMetadata, EvaluateHotPathError> {
+    // The evaluation request below uses evaluated_at = 2026-04-07T13:00:00Z.
+    // The revocation record's freshness window must cover that instant or the
+    // engine denies with `StaleRevocationData` (checked_at <= fresh_until
+    // invariant, and `is_fresh_at(13:00)` requires fresh_until >= 13:00).
     Ok(VerificationMetadata::new(
         fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
         VerificationPosture::Online,
@@ -106,8 +110,8 @@ fn verification_metadata() -> Result<VerificationMetadata, EvaluateHotPathError>
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,
-            fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
-            fixed_timestamp(2026, 4, 7, 12, 5, 0)?,
+            fixed_timestamp(2026, 4, 7, 12, 55, 0)?,
+            fixed_timestamp(2026, 4, 7, 14, 0, 0)?,
         )?),
     ))
 }
@@ -118,7 +122,7 @@ fn signer_binding() -> Result<ResolvedSignerBinding, EvaluateHotPathError> {
         AuthorityKeyRecord::new(
             "root-key-1",
             "ed25519",
-            "base64-public-key",
+            "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
             fixed_timestamp(2026, 4, 7, 12, 0, 0)?,
             fixed_timestamp(2026, 4, 8, 12, 0, 0)?,
         )?,

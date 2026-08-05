@@ -3,3 +3,8 @@ corpus/
 artifacts/
 coverage/
 target/
+
+# Hand-crafted seed grants live in fuzz/seeds/<target>/ (tracked in git) so
+# fuzz coverage is reproducible on a fresh checkout / CI. The fuzz targets
+# load them as a fallback when the generated corpus is empty. The seed files
+# must NOT be placed in corpus/ — that directory is fuzzer-generated only.
