@@ -1,7 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use trustgrant::{TrustGrantDraft, TrustGrantError, ValidatedTrustGrantDocument};
+use trustgrant::{TrustGrantDraft, TrustGrantError};
+use trustgrant_document::ValidatedTrustGrantDocument;
 
 // Fuzz the TrustGrantDraft expressive builder and the builder presets.
 //
@@ -88,7 +89,7 @@ fuzz_target!(|data: &[u8]| {
     let mut builder = TrustGrantDraft::builder(authority)
         .key_id(key_id)
         .issued_at(chrono::Utc::now())
-        .target_scope(trustgrant::document::raw::RawScope::all())
+        .target_scope(trustgrant_document::raw::RawScope::all())
         .resource(resource_type, |resource| {
             resource
                 .capabilities(|capabilities| capabilities.recognize(true).mint(true))

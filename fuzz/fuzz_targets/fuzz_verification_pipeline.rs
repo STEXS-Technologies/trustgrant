@@ -4,11 +4,19 @@ use libfuzzer_sys::fuzz_target;
 use chrono::Utc;
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, DelegatedPrincipalRef, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, ResolvedSignerBinding, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TrustGrantError, TrustGrantId, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerifiedRevocationState, document::RawTrustGrantDocument,
+    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+};
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::{
+    AuthorityId, OwnershipProofKind, OwnershipVerificationRecord, TrustGrantId,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
 };
 
 struct FuzzSignatureVerifier;

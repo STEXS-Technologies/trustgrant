@@ -1,10 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::{
-    document::RawOwnershipTransitionDocument,
-    ownership::{canonicalize_transition_acceptance, canonicalize_transition_proposal},
-    verify::CanonicalizationProfile,
-};
+use trustgrant_document::RawOwnershipTransitionDocument;
+use trustgrant_ownership::{canonicalize_transition_acceptance, canonicalize_transition_proposal};
+use trustgrant_verify::CanonicalizationProfile;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(raw) = RawOwnershipTransitionDocument::parse_json_bytes(data) else {

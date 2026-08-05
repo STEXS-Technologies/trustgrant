@@ -9,21 +9,33 @@
 
 use chrono::{TimeZone, Utc};
 
-use trustgrant::limits;
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    BundleRevocationProof, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
-    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId,
-    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RawOwnershipTransitionDocument, RawTrustGrantDocument, RequestedCapability, RequestedOperation,
-    ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SelectorContext, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
-    SupersessionPolicy, TemplateRef, TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal,
-    VerificationContext, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant, parse_authority_discovery_document,
-    parse_revocation_status_proof,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantError, TrustGrantProofBundle, VerificationContext, VerificationMetadata,
+    VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile, parse_authority_discovery_document,
+};
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, ValidatedPrincipal,
+};
+use trustgrant_domain::{
+    AuthorityId, CustomOperationName, OwnershipProofKind, OwnershipVerificationRecord,
+    SupersessionPolicy,
+};
+use trustgrant_error::limits;
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, SelectorContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind,
+    RevocationStatus, VerifiedRevocationState, parse_revocation_status_proof,
+};
+use trustgrant_verify::{BundleRevocationProof, VerifiedTrustGrant};
 
 // ---------------------------------------------------------------------------
 // FakeSignatureVerifier (same pattern as evaluation.rs)
@@ -467,7 +479,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         SignatureProfile::new("jcs+ed25519", "RFC8785")
             .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
         Some(
-            trustgrant::DelegatedPrincipalRef::new("service", "issuer-worker")
+            trustgrant_discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
                 .unwrap_or_else(|error| panic!("delegated principal should be valid: {error}")),
         ),
     )
@@ -617,8 +629,10 @@ fn revocation_bundle() -> TrustGrantProofBundle {
         .unwrap_or_else(|error| panic!("discovery should insert: {error}"));
     proof_bundle
         .insert_delegated_principal_document(
-            trustgrant::parse_delegated_principal_key_document(DELEGATED_PRINCIPAL_KEYS_JSON)
-                .unwrap_or_else(|error| panic!("delegated principal should parse: {error}")),
+            trustgrant_discovery::parse_delegated_principal_key_document(
+                DELEGATED_PRINCIPAL_KEYS_JSON,
+            )
+            .unwrap_or_else(|error| panic!("delegated principal should parse: {error}")),
         )
         .unwrap_or_else(|error| panic!("delegated principal should insert: {error}"));
     proof_bundle

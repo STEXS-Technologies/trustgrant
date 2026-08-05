@@ -7,10 +7,10 @@
     clippy::indexing_slicing
 )]
 
-use trustgrant::{
-    CanonicalizationProfile, NormalizedTrustGrantDocument, RawTrustGrantDocument,
-    ValidatedTrustGrantDocument, canonicalize_trustgrant, parse_authority_discovery_document,
-};
+use trustgrant_discovery::parse_authority_discovery_document;
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
+use trustgrant_domain::CanonicalizationProfile;
+use trustgrant_verify::{NormalizedTrustGrantDocument, canonicalize_trustgrant};
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
@@ -118,7 +118,7 @@ fn normalized_document_constructs_from_validated_and_exposes_fields() {
     let resource_scope = normalized.resource_scope();
     assert_eq!(resource_scope.len(), 1);
     let item_type = resource_scope.get(
-        &trustgrant::ResourceTypeName::new("item")
+        &trustgrant_domain::ResourceTypeName::new("item")
             .unwrap_or_else(|e| panic!("ResourceTypeName: {e}")),
     );
     assert!(item_type.is_some());

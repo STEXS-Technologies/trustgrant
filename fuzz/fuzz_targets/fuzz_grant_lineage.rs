@@ -1,6 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::{GrantLineage, GrantRevision, GrantSeriesId, SupersessionPolicy, TrustGrantId};
+use trustgrant_domain::{
+    GrantLineage, GrantRevision, GrantSeriesId, SupersessionPolicy, TrustGrantId,
+};
 
 fuzz_target!(|data: &[u8]| {
     if data.is_empty() {

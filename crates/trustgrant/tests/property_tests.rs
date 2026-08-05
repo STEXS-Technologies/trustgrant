@@ -10,24 +10,35 @@
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use trustgrant::document::raw::{
+use trustgrant::{
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture,
+};
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::ValidatedTrustGrantDocument;
+use trustgrant_document::raw::{
     RawAudienceEntry, RawCapabilities, RawMintingConstraints, RawOperationScope, RawResourceScope,
     RawResourceType, RawScope, RawSelector, RawTrustGrantDocument, RawTypeCapabilities,
     RawTypeConstraints,
 };
-use trustgrant::domain::Utf16Key;
-use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    CanonicalizationProfile, DelegatedPrincipalRef, EvaluationDenyReason, EvaluationEngine,
-    EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantDraft,
-    TrustGrantDraftAuthorities, TrustGrantError, ValidatedTrustGrantDocument, VerificationMetadata,
-    VerificationPipeline, VerificationPolicy, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant, evaluate::EvaluationOutcome,
+use trustgrant_domain::Utf16Key;
+use trustgrant_domain::{
+    AuthorityId, CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord,
 };
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::{VerificationPolicy, VerifiedTrustGrant};
 
 // ---------------------------------------------------------------------------
 // Fake signature verifier (reused from issue_verify_evaluate tests)
@@ -254,7 +265,7 @@ proptest! {
         let json = build_grant_json_with_ids(&uuid);
 
         // First parse
-        let raw1 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw1 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("first parse should succeed: {error}"));
 
         // Serialize back
@@ -263,7 +274,7 @@ proptest! {
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
         // Second parse
-        let raw2 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json2)
+        let raw2 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json2)
             .unwrap_or_else(|error| panic!("second parse should succeed: {error}"));
 
         // Key fields must survive the round-trip
@@ -284,12 +295,12 @@ proptest! {
     ) {
         let json = build_grant_json_with_ids(&uuid);
 
-        let raw1 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw1 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("first parse should succeed: {error}"));
         let json2 = raw1
             .to_json_string()
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
-        let raw2 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json2)
+        let raw2 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json2)
             .unwrap_or_else(|error| panic!("second parse should succeed: {error}"));
 
         // Capabilities must survive
@@ -311,12 +322,12 @@ proptest! {
     ) {
         let json = build_grant_json_with_ids(&uuid);
 
-        let raw1 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw1 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("first parse should succeed: {error}"));
         let json2 = raw1
             .to_json_string()
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
-        let raw2 = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json2)
+        let raw2 = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json2)
             .unwrap_or_else(|error| panic!("second parse should succeed: {error}"));
 
         prop_assert_eq!(raw1.supersession_policy, raw2.supersession_policy);
@@ -340,12 +351,12 @@ proptest! {
             .to_json_string()
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
-        let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("parse should succeed: {error}"));
 
-        let canonical1 = trustgrant::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
+        let canonical1 = trustgrant_verify::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|error| panic!("first canonicalization should succeed: {error}"));
-        let canonical2 = trustgrant::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
+        let canonical2 = trustgrant_verify::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|error| panic!("second canonicalization should succeed: {error}"));
 
         prop_assert_eq!(canonical1.as_slice(), canonical2.as_slice());
@@ -365,10 +376,10 @@ proptest! {
             .to_json_string()
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
-        let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("parse should succeed: {error}"));
 
-        let canonical = trustgrant::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
+        let canonical = trustgrant_verify::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
 
         let canonical_str = std::str::from_utf8(canonical.as_slice())
@@ -396,10 +407,10 @@ proptest! {
             .to_json_string()
             .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
-        let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+        let raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
             .unwrap_or_else(|error| panic!("parse should succeed: {error}"));
 
-        let canonical = trustgrant::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
+        let canonical = trustgrant_verify::canonicalize_trustgrant(&raw, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|error| panic!("canonicalization should succeed: {error}"));
 
         let canonical_str = std::str::from_utf8(canonical.as_slice())
@@ -868,18 +879,18 @@ proptest! {
 // Helpers for ownership transition tests
 // ---------------------------------------------------------------------------
 
-fn make_transition_record(from: &str, to: &str) -> trustgrant::OwnershipTransitionRecord {
-    use trustgrant::domain::{TransitionId, TransitionSeriesId};
+fn make_transition_record(from: &str, to: &str) -> trustgrant_domain::OwnershipTransitionRecord {
+    use trustgrant_domain::{TransitionId, TransitionSeriesId};
 
-    let lineage = trustgrant::OwnershipTransitionLineage::new(
+    let lineage = trustgrant_domain::OwnershipTransitionLineage::new(
         TransitionId::generate(),
         TransitionSeriesId::generate(),
-        trustgrant::GrantRevision::new(1).unwrap(),
+        trustgrant_domain::GrantRevision::new(1).unwrap(),
         None,
     )
     .unwrap();
 
-    let parties = trustgrant::OwnershipTransitionParties::new(
+    let parties = trustgrant_domain::OwnershipTransitionParties::new(
         AuthorityId::new("https://issuer.example.com").unwrap(),
         AuthorityId::new(from).unwrap(),
         AuthorityId::new(to).unwrap(),
@@ -888,19 +899,19 @@ fn make_transition_record(from: &str, to: &str) -> trustgrant::OwnershipTransiti
 
     let mut resource_scope = std::collections::BTreeMap::new();
     resource_scope.insert(
-        trustgrant::ResourceTypeName::new("item").unwrap(),
-        trustgrant::OwnershipResourceScope::new(vec![
-            trustgrant::OwnershipSelector::new("namespace", vec!["weapons".into()]).unwrap(),
+        trustgrant_domain::ResourceTypeName::new("item").unwrap(),
+        trustgrant_domain::OwnershipResourceScope::new(vec![
+            trustgrant_domain::OwnershipSelector::new("namespace", vec!["weapons".into()]).unwrap(),
         ])
         .unwrap(),
     );
 
-    trustgrant::OwnershipTransitionRecord::new(
+    trustgrant_domain::OwnershipTransitionRecord::new(
         lineage,
         parties,
         resource_scope,
         Some(
-            trustgrant::OwnershipTimeWindow::new(
+            trustgrant_domain::OwnershipTimeWindow::new(
                 fixed_timestamp(2026, 1, 1, 0, 0, 0),
                 fixed_timestamp(2027, 1, 1, 0, 0, 0),
             )
@@ -936,7 +947,7 @@ proptest! {
             RawTrustGrantDocument::parse_json_str(&json).unwrap()
         ).unwrap();
 
-        let verifier = trustgrant::OwnershipChainVerifier::new();
+        let verifier = trustgrant_ownership::OwnershipChainVerifier::new();
         let result = verifier.verify_document_ownership(
             &validated,
             &[record],
@@ -967,7 +978,7 @@ proptest! {
             RawTrustGrantDocument::parse_json_str(&json).unwrap()
         ).unwrap();
 
-        let verifier = trustgrant::OwnershipChainVerifier::new();
+        let verifier = trustgrant_ownership::OwnershipChainVerifier::new();
         let result = verifier.verify_document_ownership(
             &validated,
             &[record],
@@ -1059,13 +1070,13 @@ proptest! {
         _ in 0..10u8,
     ) {
         // equals("test_value") must match "test_value" exactly
-        let expr = trustgrant::SelectorExpression::parse(r#"equals("exact-match")"#).unwrap();
+        let expr = trustgrant_domain::SelectorExpression::parse(r#"equals("exact-match")"#).unwrap();
         prop_assert!(expr.matches("exact-match"));
         prop_assert!(!expr.matches("exact-match-suffix"));
         prop_assert!(!expr.matches("prefix-exact-match"));
         // Display must roundtrip
         let display = format!("{expr}");
-        let reparsed = trustgrant::SelectorExpression::parse(&display);
+        let reparsed = trustgrant_domain::SelectorExpression::parse(&display);
         prop_assert!(reparsed.is_ok());
     }
 }
@@ -1075,7 +1086,7 @@ proptest! {
     fn selector_expression_contains(
         _ in 0..10u8,
     ) {
-        let expr = trustgrant::SelectorExpression::parse(r#"contains("substr")"#).unwrap();
+        let expr = trustgrant_domain::SelectorExpression::parse(r#"contains("substr")"#).unwrap();
         prop_assert!(expr.matches("prefix-substr-suffix"));
         prop_assert!(expr.matches("substr"));
         prop_assert!(!expr.matches("subst"));
@@ -1096,11 +1107,11 @@ proptest! {
             "example.com/namespace", "ed25519", "RFC8785",
         ];
         for name in valid_names {
-            prop_assert!(trustgrant::OperationName::new(name).is_ok(), "OperationName should accept '{name}'");
-            prop_assert!(trustgrant::ResourceTypeName::new(name).is_ok(), "ResourceTypeName should accept '{name}'");
-            prop_assert!(trustgrant::KeyId::new(name).is_ok(), "KeyId should accept '{name}'");
-            prop_assert!(trustgrant::PrincipalKind::new(name).is_ok(), "PrincipalKind should accept '{name}'");
-            prop_assert!(trustgrant::PrincipalId::new(name).is_ok(), "PrincipalId should accept '{name}'");
+            prop_assert!(trustgrant_domain::OperationName::new(name).is_ok(), "OperationName should accept '{name}'");
+            prop_assert!(trustgrant_domain::ResourceTypeName::new(name).is_ok(), "ResourceTypeName should accept '{name}'");
+            prop_assert!(trustgrant_domain::KeyId::new(name).is_ok(), "KeyId should accept '{name}'");
+            prop_assert!(trustgrant_domain::PrincipalKind::new(name).is_ok(), "PrincipalKind should accept '{name}'");
+            prop_assert!(trustgrant_domain::PrincipalId::new(name).is_ok(), "PrincipalId should accept '{name}'");
         }
     }
 }
@@ -1112,11 +1123,11 @@ proptest! {
     ) {
         let invalid_names = vec!["", "   ", "\t", "\n", " \n "];
         for name in &invalid_names {
-            prop_assert!(trustgrant::OperationName::new(*name).is_err(), "OperationName should reject '{:?}'", name);
-            prop_assert!(trustgrant::ResourceTypeName::new(*name).is_err(), "ResourceTypeName should reject '{:?}'", name);
-            prop_assert!(trustgrant::KeyId::new(*name).is_err(), "KeyId should reject '{:?}'", name);
-            prop_assert!(trustgrant::PrincipalKind::new(*name).is_err(), "PrincipalKind should reject '{:?}'", name);
-            prop_assert!(trustgrant::PrincipalId::new(*name).is_err(), "PrincipalId should reject '{:?}'", name);
+            prop_assert!(trustgrant_domain::OperationName::new(*name).is_err(), "OperationName should reject '{:?}'", name);
+            prop_assert!(trustgrant_domain::ResourceTypeName::new(*name).is_err(), "ResourceTypeName should reject '{:?}'", name);
+            prop_assert!(trustgrant_domain::KeyId::new(*name).is_err(), "KeyId should reject '{:?}'", name);
+            prop_assert!(trustgrant_domain::PrincipalKind::new(*name).is_err(), "PrincipalKind should reject '{:?}'", name);
+            prop_assert!(trustgrant_domain::PrincipalId::new(*name).is_err(), "PrincipalId should reject '{:?}'", name);
         }
     }
 }
@@ -1128,11 +1139,11 @@ proptest! {
     ) {
         let control_chars = vec!["abc\x00def", "line\x01break", "\x7fend"];
         for name in &control_chars {
-            prop_assert!(trustgrant::OperationName::new(*name).is_err(), "OperationName should reject control chars in '{:?}'", name);
-            prop_assert!(trustgrant::ResourceTypeName::new(*name).is_err(), "ResourceTypeName should reject control chars in '{:?}'", name);
-            prop_assert!(trustgrant::KeyId::new(*name).is_err(), "KeyId should reject control chars in '{:?}'", name);
-            prop_assert!(trustgrant::PrincipalKind::new(*name).is_err(), "PrincipalKind should reject control chars in '{:?}'", name);
-            prop_assert!(trustgrant::PrincipalId::new(*name).is_err(), "PrincipalId should reject control chars in '{:?}'", name);
+            prop_assert!(trustgrant_domain::OperationName::new(*name).is_err(), "OperationName should reject control chars in '{:?}'", name);
+            prop_assert!(trustgrant_domain::ResourceTypeName::new(*name).is_err(), "ResourceTypeName should reject control chars in '{:?}'", name);
+            prop_assert!(trustgrant_domain::KeyId::new(*name).is_err(), "KeyId should reject control chars in '{:?}'", name);
+            prop_assert!(trustgrant_domain::PrincipalKind::new(*name).is_err(), "PrincipalKind should reject control chars in '{:?}'", name);
+            prop_assert!(trustgrant_domain::PrincipalId::new(*name).is_err(), "PrincipalId should reject control chars in '{:?}'", name);
         }
     }
 }

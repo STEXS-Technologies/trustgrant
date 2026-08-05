@@ -4,25 +4,30 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, CustomOperationName,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor,
-    IntentId, MintContext, MutationRequest, RequestedCapability, RequestedOperation,
-    ResourceBinding, ResourceContext, ResourceRef, TemplateRef, VerifiedRevocationState,
-    discovery::{
-        AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
-    },
-    document::ValidatedTrustGrantDocument,
-    document::raw::{
-        RawMintingConstraints, RawSelector, RawSupersessionPolicy, RawTrustGrantDocument,
-    },
-    domain::{
-        CustomOperationName as CustomOpName, OwnershipProofKind, OwnershipVerificationRecord,
-        SelectorExpression, Utf16Key,
-    },
-    evaluate::EvaluationOutcome,
-    revocation::{ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus},
-    verify::{VerificationMetadata, VerificationPosture, VerifiedTrustGrant},
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationRequest, IntentId, MutationRequest,
+    RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
+    VerificationMetadata, VerificationPosture,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::{
+    ValidatedTrustGrantDocument,
+    raw::{RawMintingConstraints, RawSelector, RawSupersessionPolicy, RawTrustGrantDocument},
+};
+use trustgrant_domain::{
+    AuthorityId, CustomOperationName, CustomOperationName as CustomOpName, OwnershipProofKind,
+    OwnershipVerificationRecord, SelectorExpression, Utf16Key,
+};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, EvaluationOutcome,
+    InMemoryAtomicInventoryExecutor, MintContext, TemplateRef,
+};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -615,7 +620,7 @@ fn conformance_s6_resource_scope_all_true_allow_null() {
     let validated = parse_and_validate(&json);
     let rt = validated
         .resource_scope()
-        .get(&trustgrant::domain::ResourceTypeName::new("item").unwrap())
+        .get(&trustgrant_domain::ResourceTypeName::new("item").unwrap())
         .unwrap();
     assert!(rt.all());
     assert!(rt.allow().is_empty());
@@ -628,7 +633,7 @@ fn conformance_s6_resource_scope_all_false_allow_non_empty() {
     let validated = parse_and_validate(&json);
     let rt = validated
         .resource_scope()
-        .get(&trustgrant::domain::ResourceTypeName::new("item").unwrap())
+        .get(&trustgrant_domain::ResourceTypeName::new("item").unwrap())
         .unwrap();
     assert!(!rt.all());
     assert!(!rt.allow().is_empty());
@@ -693,7 +698,7 @@ fn conformance_s6_1_operations_optional_null_is_v0_compat() {
     let validated = parse_and_validate(&json);
     let rt = validated
         .resource_scope()
-        .get(&trustgrant::domain::ResourceTypeName::new("item").unwrap())
+        .get(&trustgrant_domain::ResourceTypeName::new("item").unwrap())
         .unwrap();
     assert!(
         rt.operations().is_none(),
@@ -1037,7 +1042,7 @@ fn conformance_s7_expressions_can_be_null() {
 #[test]
 fn conformance_s7_builtin_kinds_match_case_insensitively() {
     // Spec Section 7: "The three built-in kinds (authority, namespace, actor) match case-insensitively"
-    use trustgrant::domain::SelectorKind;
+    use trustgrant_domain::SelectorKind;
 
     let authority_lower = SelectorKind::new("authority").unwrap_or_else(|e| panic!("{e}"));
     let authority_upper = SelectorKind::new("AUTHORITY").unwrap_or_else(|e| panic!("{e}"));
@@ -1057,7 +1062,7 @@ fn conformance_s7_builtin_kinds_match_case_insensitively() {
 #[test]
 fn conformance_s7_other_kinds_are_exact_case() {
     // Spec Section 7: "Other kinds are exact-case"
-    use trustgrant::domain::SelectorKind;
+    use trustgrant_domain::SelectorKind;
 
     let foo = SelectorKind::new("Foo").unwrap_or_else(|e| panic!("{e}"));
     let foo_lower = SelectorKind::new("foo").unwrap_or_else(|e| panic!("{e}"));

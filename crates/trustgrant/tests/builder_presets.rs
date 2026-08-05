@@ -16,19 +16,26 @@
 
 use chrono::{TimeZone, Utc};
 
-use trustgrant::document::raw::{RawCapabilities, RawScope};
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    EvaluationDenyReason, EvaluationEngine, EvaluationOutcome, EvaluationRequest, GrantRevision,
-    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
-    OwnershipChainVerifier, OwnershipProofKind, OwnershipResourceScope, OwnershipSelector,
-    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
-    OwnershipVerificationRecord, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, ResourceTypeName, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TransitionId, TransitionSeriesId,
-    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata,
-    VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::raw::{RawCapabilities, RawScope};
+use trustgrant_domain::{
+    AuthorityId, GrantRevision, OwnershipProofKind, OwnershipResourceScope, OwnershipSelector,
+    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
+    OwnershipVerificationRecord, ResourceTypeName, TransitionId, TransitionSeriesId,
+};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ownership::OwnershipChainVerifier;
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::VerifiedRevocationState;
 
 // ---------------------------------------------------------------------------
 // Fake signature verifier
@@ -122,7 +129,7 @@ fn verification_metadata_non_revocable() -> VerificationMetadata {
 }
 
 /// Verifies a signed builder-produced document through the full pipeline.
-fn verify(draft: TrustGrantDraft) -> trustgrant::VerifiedTrustGrant {
+fn verify(draft: TrustGrantDraft) -> trustgrant_verify::VerifiedTrustGrant {
     let grant_json = draft
         .into_signed_document(SIGNATURE)
         .unwrap_or_else(|error| panic!("into_signed_document should succeed: {error}"))
@@ -222,7 +229,7 @@ fn envelope_expiry() -> chrono::DateTime<Utc> {
 /// `EvaluationEngine::evaluate` is the read-only path and refuses mint-shaped
 /// requests (F5), so minting-constraint outcomes are exercised here instead.
 fn mint_outcome(
-    grant: &trustgrant::VerifiedTrustGrant,
+    grant: &trustgrant_verify::VerifiedTrustGrant,
     request: EvaluationRequest,
 ) -> EvaluationOutcome {
     let mut executor = InMemoryAtomicInventoryExecutor::new();
@@ -426,8 +433,8 @@ fn preset_recognize_only_grant_passes_ownership_transfer() {
         .unwrap_or_else(|error| panic!("into_signed_document should succeed: {error}"))
         .to_json_string()
         .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
-    let document = trustgrant::document::ValidatedTrustGrantDocument::try_from(
-        trustgrant::document::raw::RawTrustGrantDocument::parse_json_str(&successor_json)
+    let document = trustgrant_document::ValidatedTrustGrantDocument::try_from(
+        trustgrant_document::raw::RawTrustGrantDocument::parse_json_str(&successor_json)
             .unwrap_or_else(|error| panic!("raw document should parse: {error}")),
     )
     .unwrap_or_else(|error| panic!("document should validate: {error}"));

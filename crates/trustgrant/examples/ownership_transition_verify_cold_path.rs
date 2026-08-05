@@ -4,11 +4,14 @@ use std::process::ExitCode;
 
 use chrono::{TimeZone, Utc};
 use thiserror::Error;
-use trustgrant::{
-    AuthorityDiscoverySource, AuthorityId, AuthorityKeyRecord, KeyId, OwnershipTransitionVerifier,
-    ResolvedSignerBinding, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
-    TrustGrantError, ValidatedPrincipal, VerificationContext, VerificationPosture,
+use trustgrant::{TrustGrantError, VerificationContext, VerificationPosture};
+use trustgrant_discovery::{
+    AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile, parse_authority_discovery_document,
 };
+use trustgrant_document::ValidatedPrincipal;
+use trustgrant_domain::{AuthorityId, KeyId};
+use trustgrant_ownership::OwnershipTransitionVerifier;
+use trustgrant_ports::{AuthorityDiscoverySource, SignatureVerificationRequest, SignatureVerifier};
 
 const ORIGIN_DISCOVERY_JSON: &str = r#"{
   "authority_id":"https://origin.example.com",
@@ -170,8 +173,8 @@ struct ExampleDiscoverySource {
 
 impl ExampleDiscoverySource {
     fn new() -> Result<Self, OwnershipTransitionVerifyColdPathError> {
-        let origin = trustgrant::parse_authority_discovery_document(ORIGIN_DISCOVERY_JSON)?;
-        let successor = trustgrant::parse_authority_discovery_document(SUCCESSOR_DISCOVERY_JSON)?;
+        let origin = parse_authority_discovery_document(ORIGIN_DISCOVERY_JSON)?;
+        let successor = parse_authority_discovery_document(SUCCESSOR_DISCOVERY_JSON)?;
         let origin_key = origin
             .keys()
             .first()

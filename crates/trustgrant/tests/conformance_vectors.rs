@@ -10,10 +10,9 @@
 use std::path::Path;
 
 use serde_json::Value;
-use trustgrant::{
-    EvaluationDenyReason, SelectorExpression, document::ValidatedTrustGrantDocument,
-    document::raw::RawTrustGrantDocument, domain::SelectorKind,
-};
+use trustgrant_document::{ValidatedTrustGrantDocument, raw::RawTrustGrantDocument};
+use trustgrant_domain::{SelectorExpression, SelectorKind};
+use trustgrant_evaluate::EvaluationDenyReason;
 
 // ---------------------------------------------------------------------------
 // Base valid document

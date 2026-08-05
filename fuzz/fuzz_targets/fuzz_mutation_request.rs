@@ -7,15 +7,25 @@ use std::sync::OnceLock;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    CustomOperationName, DelegatedPrincipalRef, EvaluationEngine, EvaluationRequest,
-    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile, TemplateRef,
-    ValidatedTrustGrantDocument, VerificationMetadata, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationRequest, IntentId, MutationRequest,
+    RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
+    VerificationMetadata, VerificationPosture,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
+use trustgrant_domain::{
+    AuthorityId, CustomOperationName, OwnershipProofKind, OwnershipVerificationRecord,
+};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, InMemoryAtomicInventoryExecutor, MintContext, TemplateRef,
+};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 /// A valid 32-byte ed25519 public key (01..=20) — placeholder keys fail the
 /// base64 length validation and dead-end the target before any mutation logic
@@ -289,7 +299,7 @@ fuzz_target!(|data: &[u8]| {
 /// decision references the same grant and always carries a deny reason.
 fn assert_decision_invariants(
     grant: &VerifiedTrustGrant,
-    decision: &trustgrant::EvaluationDecision,
+    decision: &trustgrant_evaluate::EvaluationDecision,
 ) {
     assert_eq!(
         decision.trustgrant_id(),

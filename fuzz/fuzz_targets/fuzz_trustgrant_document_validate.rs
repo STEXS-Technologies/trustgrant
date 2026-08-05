@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(raw) = RawTrustGrantDocument::parse_json_bytes(data)

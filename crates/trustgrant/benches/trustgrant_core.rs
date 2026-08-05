@@ -4,26 +4,37 @@ use std::process::abort;
 
 use chrono::{TimeZone, Utc};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use trustgrant::document::raw::{
+use trustgrant::{
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
+    TrustGrantProofBundle, VerificationContext, VerificationMetadata, VerificationPipeline,
+    VerificationPosture,
+};
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+    parse_authority_discovery_document, parse_delegated_principal_key_document,
+};
+use trustgrant_document::raw::{
     RawCapabilities, RawMintingConstraints, RawResourceScope, RawResourceType, RawScope,
     RawSelector, RawTypeCapabilities, RawTypeConstraints,
 };
-use trustgrant::domain::Utf16Key;
-use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, BundleRevocationProof, CanonicalizationProfile,
-    EvaluationEngine, EvaluationRequest, GrantRevision, OwnershipChainVerifier, OwnershipProofKind,
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, ValidatedTrustGrantDocument,
+};
+use trustgrant_domain::{
+    AuthorityId, CanonicalizationProfile, GrantRevision, OwnershipProofKind,
     OwnershipResourceScope, OwnershipSelector, OwnershipTransitionLineage,
-    OwnershipTransitionParties, OwnershipTransitionRecord, OwnershipTransitionVerifier,
-    OwnershipVerificationRecord, ProofFinality, RawOwnershipTransitionDocument,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, ResourceTypeName, RevocationFreshnessPolicy,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SelectorExpression, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TransitionId, TransitionSeriesId,
-    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, TrustGrantProofBundle,
-    ValidatedTrustGrantDocument, VerificationContext, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerifiedRevocationState, ensure_metadata_matches_document,
-    parse_authority_discovery_document, parse_delegated_principal_key_document,
-    parse_revocation_status_proof,
+    OwnershipTransitionParties, OwnershipTransitionRecord, OwnershipVerificationRecord,
+    ResourceTypeName, SelectorExpression, TransitionId, TransitionSeriesId, Utf16Key,
+};
+use trustgrant_ownership::{OwnershipChainVerifier, OwnershipTransitionVerifier};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind,
+    RevocationStatus, VerifiedRevocationState, parse_revocation_status_proof,
+};
+use trustgrant_verify::{
+    BundleRevocationProof, canonicalize_trustgrant, ensure_metadata_matches_document,
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
@@ -291,10 +302,7 @@ fn trustgrant_benchmarks(criterion: &mut Criterion) {
     verification_group.bench_function("canonicalize_document", |bench| {
         bench.iter(|| {
             must(
-                trustgrant::canonicalize_trustgrant(
-                    black_box(&raw_document),
-                    CanonicalizationProfile::Rfc8785,
-                ),
+                canonicalize_trustgrant(black_box(&raw_document), CanonicalizationProfile::Rfc8785),
                 "canonicalization should succeed",
             )
         });
@@ -580,7 +588,7 @@ fn signer_binding() -> ResolvedSignerBinding {
             "signature profile should be valid",
         ),
         Some(must(
-            trustgrant::DelegatedPrincipalRef::new("service", "issuer-worker"),
+            DelegatedPrincipalRef::new("service", "issuer-worker"),
             "delegated principal should be valid",
         )),
     )

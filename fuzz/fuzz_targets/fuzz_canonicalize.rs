@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::document::RawTrustGrantDocument;
-use trustgrant::verify::{CanonicalizationProfile, canonicalize_trustgrant};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_verify::{CanonicalizationProfile, canonicalize_trustgrant};
 
 // Cross-checks the specialized canonicalizer against the serde_jcs oracle.
 // The specialized canonical form must equal `serde_jcs::to_vec` over the raw

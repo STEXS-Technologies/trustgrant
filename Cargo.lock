@@ -1333,6 +1333,16 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "trustgrant",
+ "trustgrant-discovery",
+ "trustgrant-document",
+ "trustgrant-domain",
+ "trustgrant-error",
+ "trustgrant-evaluate",
+ "trustgrant-issue",
+ "trustgrant-ownership",
+ "trustgrant-ports",
+ "trustgrant-revocation",
+ "trustgrant-verify",
 ]
 
 [[package]]

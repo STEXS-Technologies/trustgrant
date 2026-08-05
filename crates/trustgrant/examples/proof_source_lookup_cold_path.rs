@@ -5,13 +5,21 @@ use std::process::ExitCode;
 use chrono::{TimeZone, Utc};
 use thiserror::Error;
 use trustgrant::{
-    AuthorityDiscoverySource, OwnershipTransitionProofSource, ProofFinality,
-    RawOwnershipTransitionDocument, RawTrustGrantDocument, RevocationFreshnessPolicy,
-    RevocationProofSource, RevocationSourceKind, TrustGrantError, TrustGrantProofBundle,
-    ValidatedTrustGrantDocument, VerificationContext, VerificationPosture,
-    parse_authority_discovery_document, parse_delegated_principal_key_document,
-    parse_revocation_status_proof,
+    TrustGrantError, TrustGrantProofBundle, VerificationContext, VerificationPosture,
 };
+use trustgrant_discovery::{
+    parse_authority_discovery_document, parse_delegated_principal_key_document,
+};
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, ValidatedTrustGrantDocument,
+};
+use trustgrant_ports::{
+    AuthorityDiscoverySource, OwnershipTransitionProofSource, RevocationProofSource,
+};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, parse_revocation_status_proof,
+};
+use trustgrant_verify::BundleRevocationProof;
 
 const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
   "authority_id":"https://issuer.example.com",
@@ -277,7 +285,7 @@ fn delegated_bundle() -> Result<TrustGrantProofBundle, ProofSourceLookupColdPath
     bundle.insert_delegated_principal_document(parse_delegated_principal_key_document(
         DELEGATED_PRINCIPAL_KEYS_JSON,
     )?)?;
-    bundle.insert_revocation_proof(trustgrant::BundleRevocationProof::new(
+    bundle.insert_revocation_proof(BundleRevocationProof::new(
         parse_revocation_status_proof(DELEGATED_REVOCATION_JSON)?,
         RevocationSourceKind::Api,
         ProofFinality::Observed,

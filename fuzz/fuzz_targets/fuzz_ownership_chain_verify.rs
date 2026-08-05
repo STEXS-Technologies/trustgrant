@@ -4,21 +4,22 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use libfuzzer_sys::fuzz_target;
 
-use trustgrant::{
-    AuthorityId, GrantRevision, OwnershipChainVerifier, OwnershipResourceScope, OwnershipSelector,
-    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
-    TransitionId, TrustGrantError, ValidatedOwnershipTransitionDocument,
+use trustgrant::TrustGrantError;
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, ValidatedOwnershipTransitionDocument,
     ValidatedTrustGrantDocument,
-    document::{
-        RawOwnershipTransitionDocument,
-        raw::{
-            RawCapabilities, RawMintingConstraints, RawOperationScope, RawResourceScope,
-            RawResourceType, RawScope, RawSelector, RawSupersessionPolicy, RawTrustGrantDocument,
-            RawTypeCapabilities, RawTypeConstraints,
-        },
+    raw::{
+        RawCapabilities, RawMintingConstraints, RawOperationScope, RawResourceScope,
+        RawResourceType, RawScope, RawSelector, RawSupersessionPolicy, RawTrustGrantDocument,
+        RawTypeCapabilities, RawTypeConstraints,
     },
-    domain::Utf16Key,
 };
+use trustgrant_domain::{
+    AuthorityId, GrantRevision, OwnershipResourceScope, OwnershipSelector,
+    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
+    TransitionId, Utf16Key,
+};
+use trustgrant_ownership::OwnershipChainVerifier;
 
 fn build_matching_document(
     raw: &RawOwnershipTransitionDocument,

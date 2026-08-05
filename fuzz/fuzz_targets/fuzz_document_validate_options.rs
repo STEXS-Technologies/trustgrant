@@ -1,6 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::document::{RawTrustGrantDocument, ValidatedTrustGrantDocument, raw::RawPrincipal};
+use trustgrant_document::raw::RawPrincipal;
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(raw) = RawTrustGrantDocument::parse_json_bytes(data) else {
@@ -22,6 +23,6 @@ fuzz_target!(|data: &[u8]| {
             id: principal.id.clone(),
         };
         // Must never panic — Result is fine
-        let _ = trustgrant::ValidatedPrincipal::try_from(raw_principal);
+        let _ = trustgrant_document::ValidatedPrincipal::try_from(raw_principal);
     }
 });

@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::document::RawTrustGrantDocument;
+use trustgrant_document::RawTrustGrantDocument;
 
 fuzz_target!(|data: &[u8]| {
     // Parser must not panic on any input

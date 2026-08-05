@@ -2,13 +2,19 @@
 
 use chrono::{TimeZone, Utc};
 use trustgrant::{
-    AuthorityId, BundleRevocationProof, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    ProofFinality, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
-    ResourceRef, RevocationFreshnessPolicy, RevocationSourceKind, RevocationStatus,
-    SignatureVerificationRequest, SignatureVerifier, TrustGrantError, TrustGrantProofBundle,
-    VerificationContext, VerificationPipeline, VerificationPolicy, VerificationPosture,
-    parse_authority_discovery_document, parse_revocation_status_proof,
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantError, TrustGrantProofBundle, VerificationContext,
+    VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::parse_authority_discovery_document;
+use trustgrant_domain::AuthorityId;
+use trustgrant_evaluate::EvaluationDenyReason;
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, RevocationStatus,
+    parse_revocation_status_proof,
+};
+use trustgrant_verify::{BundleRevocationProof, VerificationPolicy};
 
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;

@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::AuthorityId;
+use trustgrant_domain::AuthorityId;
 
 fuzz_target!(|data: &[u8]| {
     let input = String::from_utf8_lossy(data);

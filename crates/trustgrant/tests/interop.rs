@@ -4,17 +4,22 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, CustomOperationName,
-    EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext,
-    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
-    ResourceRef, TemplateRef, TrustGrantError, VerifiedRevocationState,
-    discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile},
-    domain::OwnershipVerificationRecord,
-    evaluate::EvaluationOutcome,
-    ports::{SignatureVerificationRequest, SignatureVerifier, VerificationPosture},
-    revocation::{ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus},
-    verify::{VerificationMetadata, VerificationPipeline, VerifiedTrustGrant},
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationRequest, IntentId, MutationRequest,
+    RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
+    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_domain::{AuthorityId, CustomOperationName, OwnershipVerificationRecord};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationOutcome, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 // ---------------------------------------------------------------------------
 // Mock signature verifier (accepts any signature)
@@ -145,7 +150,7 @@ fn make_metadata(
             SignatureProfile::new("jcs+ed25519", "RFC8785")
                 .unwrap_or_else(|e| panic!("invalid profile: {e}")),
             Some(
-                trustgrant::discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
+                trustgrant_discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
                     .unwrap_or_else(|e| panic!("invalid principal ref: {e}")),
             ),
         ),
@@ -155,7 +160,7 @@ fn make_metadata(
             AuthorityId::new("https://issuer.example.com")
                 .unwrap_or_else(|e| panic!("invalid authority: {e}")),
             verified_at,
-            trustgrant::domain::OwnershipProofKind::StaticOwner,
+            trustgrant_domain::OwnershipProofKind::StaticOwner,
             None,
         ),
         revocation,
@@ -163,7 +168,7 @@ fn make_metadata(
 }
 
 fn run_evaluation(
-    grant: &trustgrant::verify::VerifiedTrustGrant,
+    grant: &trustgrant_verify::VerifiedTrustGrant,
     eval: &serde_json::Value,
 ) -> EvaluationOutcome {
     let engine = EvaluationEngine::new();

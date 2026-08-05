@@ -11,18 +11,29 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeZone, Utc};
 use trustgrant::{
-    AuthorityDiscoverySource, AuthorityId, AuthorityKeyRecord, BundleRevocationProof,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, GrantRevision,
-    OwnershipChainVerifier, OwnershipProofKind, OwnershipResourceScope, OwnershipSelector,
-    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
-    OwnershipTransitionVerifier, ProofFinality, RawOwnershipTransitionDocument,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, ResourceTypeName, RevocationFreshnessPolicy,
-    RevocationSourceKind, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
-    TransitionId, TransitionSeriesId, TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal,
-    ValidatedTrustGrantDocument, VerificationContext, VerificationPipeline, VerificationPosture,
-    parse_authority_discovery_document, parse_revocation_status_proof,
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantError, TrustGrantProofBundle, VerificationContext,
+    VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile, parse_authority_discovery_document,
+};
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, RawTrustGrantDocument, ValidatedPrincipal,
+    ValidatedTrustGrantDocument,
+};
+use trustgrant_domain::{
+    AuthorityId, GrantRevision, OwnershipProofKind, OwnershipResourceScope, OwnershipSelector,
+    OwnershipTransitionLineage, OwnershipTransitionParties, OwnershipTransitionRecord,
+    ResourceTypeName, TransitionId, TransitionSeriesId,
+};
+use trustgrant_evaluate::EvaluationDenyReason;
+use trustgrant_ownership::{OwnershipChainVerifier, OwnershipTransitionVerifier};
+use trustgrant_ports::{AuthorityDiscoverySource, SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, parse_revocation_status_proof,
+};
+use trustgrant_verify::BundleRevocationProof;
 
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;
@@ -207,7 +218,7 @@ impl AuthorityDiscoverySource for UnreachableDiscoverySource {
     fn resolve_signer_binding(
         &self,
         _issuer_authority: &AuthorityId,
-        _key_id: &trustgrant::KeyId,
+        _key_id: &trustgrant_domain::KeyId,
         _issuer_principal: Option<&ValidatedPrincipal>,
         _context: VerificationContext,
     ) -> Result<ResolvedSignerBinding, TrustGrantError> {
@@ -224,7 +235,7 @@ impl AuthorityDiscoverySource for WrongAuthorityDiscoverySource {
     fn resolve_signer_binding(
         &self,
         _issuer_authority: &AuthorityId,
-        key_id: &trustgrant::KeyId,
+        key_id: &trustgrant_domain::KeyId,
         _issuer_principal: Option<&ValidatedPrincipal>,
         _context: VerificationContext,
     ) -> Result<ResolvedSignerBinding, TrustGrantError> {

@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::document::RawOwnershipTransitionDocument;
+use trustgrant_document::RawOwnershipTransitionDocument;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(document) = RawOwnershipTransitionDocument::parse_json_bytes(data) {

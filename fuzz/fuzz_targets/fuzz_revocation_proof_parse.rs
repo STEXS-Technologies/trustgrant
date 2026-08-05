@@ -1,6 +1,6 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::revocation::parse_revocation_status_proof;
+use trustgrant_revocation::parse_revocation_status_proof;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {

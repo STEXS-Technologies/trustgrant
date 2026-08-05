@@ -1,8 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::{
-    OwnershipProofKind, ProofFinality, RevocationSourceKind, RevocationStatus, VerificationPosture,
-};
+use trustgrant::VerificationPosture;
+use trustgrant_domain::OwnershipProofKind;
+use trustgrant_revocation::{ProofFinality, RevocationSourceKind, RevocationStatus};
 
 fuzz_target!(|data: &[u8]| {
     let input = String::from_utf8_lossy(data);

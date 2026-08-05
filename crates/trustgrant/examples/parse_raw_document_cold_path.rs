@@ -3,7 +3,8 @@ use std::num::ParseIntError;
 use std::process::ExitCode;
 
 use thiserror::Error;
-use trustgrant::{RawTrustGrantDocument, TrustGrantError};
+use trustgrant::TrustGrantError;
+use trustgrant_document::RawTrustGrantDocument;
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",

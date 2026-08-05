@@ -4,19 +4,28 @@ use chrono::{TimeZone, Utc};
 use std::collections::HashMap;
 
 use trustgrant::{
-    AuthorityDiscoveryDocument, AuthorityDiscoverySource, AuthorityId, AuthorityKeyRecord,
-    BundleRevocationProof, DelegatedPrincipalKeyDocument, DelegatedPrincipalRef, DiscoverySource,
-    EvaluationEngine, EvaluationRequest, KeyId, OwnershipProofKind, OwnershipTransitionProofSource,
-    OwnershipVerificationRecord, ProofFinality, RawOwnershipTransitionDocument,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationFreshnessPolicy, RevocationProofSource,
-    RevocationRecord, RevocationSourceKind, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TrustGrantError, TrustGrantProofBundle, ValidatedPrincipal,
-    ValidatedTrustGrantDocument, VerificationContext, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerificationSources, VerifiedRevocationState,
-    parse_authority_discovery_document, parse_delegated_principal_key_document,
-    parse_revocation_status_proof,
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantError, TrustGrantProofBundle, VerificationContext,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerificationSources,
 };
+use trustgrant_discovery::{
+    AuthorityDiscoveryDocument, AuthorityKeyRecord, DelegatedPrincipalKeyDocument,
+    DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+    parse_authority_discovery_document, parse_delegated_principal_key_document,
+};
+use trustgrant_document::{
+    RawOwnershipTransitionDocument, ValidatedPrincipal, ValidatedTrustGrantDocument,
+};
+use trustgrant_domain::{AuthorityId, KeyId, OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_ports::{
+    AuthorityDiscoverySource, DiscoverySource, OwnershipTransitionProofSource,
+    RevocationProofSource, SignatureVerificationRequest, SignatureVerifier,
+};
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationRecord, RevocationSourceKind,
+    VerifiedRevocationState, parse_revocation_status_proof,
+};
+use trustgrant_verify::BundleRevocationProof;
 
 #[derive(Debug, Default)]
 struct FakeSignatureVerifier;

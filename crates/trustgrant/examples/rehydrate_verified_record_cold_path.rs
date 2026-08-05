@@ -7,13 +7,23 @@ use chrono::{TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use thiserror::Error;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CanonicalizationProfile, DelegatedPrincipalRef,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
-    ResolvedSignerBinding, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TrustGrantError,
-    TrustGrantId, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrantRecord, canonicalize_trustgrant,
+    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedTrustGrantRecord,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::{
+    AuthorityId, CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord,
+    TrustGrantId,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::canonicalize_trustgrant;
 
 /// Deterministic ed25519 signing key used to produce the real signature for
 /// the fixture document. A fixed seed keeps the example reproducible.

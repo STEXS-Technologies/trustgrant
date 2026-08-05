@@ -3,14 +3,20 @@
 use chrono::{TimeZone, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, EvaluationDenyReason, EvaluationEngine, EvaluationRequest,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TrustGrantError,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant,
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantError, VerificationMetadata, VerificationPipeline,
+    VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_evaluate::EvaluationDenyReason;
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",
@@ -193,7 +199,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         SignatureProfile::new("jcs+ed25519", "RFC8785")
             .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
         Some(
-            trustgrant::DelegatedPrincipalRef::new("service", "issuer-worker")
+            trustgrant_discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
                 .unwrap_or_else(|error| panic!("delegated principal should be valid: {error}")),
         ),
     )
@@ -238,7 +244,7 @@ fn custom_operation_request(
     let origin = AuthorityId::new("https://issuer.example.com")?;
 
     let mut request = EvaluationRequest::new(
-        RequestedOperation::Custom(trustgrant::CustomOperationName::new(operation_name)?),
+        RequestedOperation::Custom(trustgrant_domain::CustomOperationName::new(operation_name)?),
         ResourceBinding::Existing(ResourceRef::new(origin, "item".to_owned())),
         AuthorityId::new("https://target.example.com")?,
         AuthorityId::new("https://audience.example.com")?,
