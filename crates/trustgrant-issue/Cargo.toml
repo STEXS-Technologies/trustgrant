@@ -1,6 +1,6 @@
 [package]
 name = "trustgrant-issue"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 description = "Draft and signable TrustGrant document construction"
 license.workspace = true
@@ -9,10 +9,10 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-trustgrant-document = { path = "../trustgrant-document", version = "0.1.0" }
-trustgrant-domain = { path = "../trustgrant-domain", version = "0.1.0" }
-trustgrant-error = { path = "../trustgrant-error", version = "0.1.0" }
-trustgrant-verify = { path = "../trustgrant-verify", version = "0.1.0" }
+trustgrant-document = { path = "../trustgrant-document", version = "0.2.0" }
+trustgrant-domain = { path = "../trustgrant-domain", version = "0.2.0" }
+trustgrant-error = { path = "../trustgrant-error", version = "0.2.0" }
+trustgrant-verify = { path = "../trustgrant-verify", version = "0.2.0" }
 chrono.workspace = true
 compact_str = "0.9"
 serde.workspace = true

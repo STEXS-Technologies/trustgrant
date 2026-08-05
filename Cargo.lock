@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "kani-proofs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde_json",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-discovery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-document"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "compact_str",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1301,14 +1301,14 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-error"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "trustgrant-evaluate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "tracing",
@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-issue"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "compact_str",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-ownership"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "compact_str",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-ports"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-revocation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "trustgrant-verify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "chrono",
