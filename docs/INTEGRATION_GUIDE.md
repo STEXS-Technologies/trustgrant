@@ -83,6 +83,16 @@ until later validation, including:
 - self-supersession
 - inverted global time windows
 
+Dependencies note (raw-assembly example): this example uses the low-level
+`raw::` document types and the `Utf16Key` domain helper. The `trustgrant`
+facade no longer re-exports these advanced/internal types (see issue #2), so
+adopters using this path must depend on the sub-crates directly:
+
+```toml
+trustgrant-document = "0.2"
+trustgrant-domain = "0.2"
+```
+
 Example:
 
 ```rust
@@ -92,11 +102,11 @@ use chrono::Utc;
 use trustgrant::{
     TrustGrantDraft, TrustGrantDraftAuthorities,
 };
-use trustgrant::document::raw::{
+use trustgrant_document::raw::{
     RawCapabilities, RawMintingConstraints, RawResourceScope, RawResourceType, RawScope,
     RawSelector, RawTypeCapabilities, RawTypeConstraints,
 };
-use trustgrant::domain::Utf16Key;
+use trustgrant_domain::Utf16Key;
 
 let mut resource_types = BTreeMap::new();
 resource_types.insert(
@@ -397,7 +407,7 @@ Example:
 
 ```rust
 use trustgrant::{
-    EvaluationEngine, EvaluationOutcome, EvaluationRequest, RequestedCapability,
+    EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId, RequestedCapability,
     RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
     VerifiedTrustGrantRecord,
 };
@@ -510,6 +520,9 @@ This keeps the first integration understandable and hard to misuse.
   materially
 - **Change Log:**
   - v0.2 (2026-07-14): Corrected the issuer-side example imports and raw resource-map
-    key type, and documented built-in selector-kind matching precisely.
+    key type, and documented built-in selector-kind matching precisely. Narrowed the
+    `trustgrant` facade surface (issue #2): sub-crate module re-exports and internal/raw
+    types are no longer re-exported; advanced/internal types now come from the
+    `trustgrant-document` and `trustgrant-domain` sub-crates directly.
   - v0.1 (2026-04-08): Added the first crate-local integration guide covering issue,
     verify, persist, and hot-path evaluation

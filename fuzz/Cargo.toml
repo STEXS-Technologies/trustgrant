@@ -15,6 +15,16 @@ serde_jcs.workspace = true
 chrono.workspace = true
 base64 = "0.22"
 ed25519-dalek = "2"
+trustgrant-error = { path = "../crates/trustgrant-error", version = "0.2.0" }
+trustgrant-domain = { path = "../crates/trustgrant-domain", version = "0.2.0" }
+trustgrant-revocation = { path = "../crates/trustgrant-revocation", version = "0.2.0" }
+trustgrant-document = { path = "../crates/trustgrant-document", version = "0.2.0" }
+trustgrant-discovery = { path = "../crates/trustgrant-discovery", version = "0.2.0" }
+trustgrant-ports = { path = "../crates/trustgrant-ports", version = "0.2.0" }
+trustgrant-ownership = { path = "../crates/trustgrant-ownership", version = "0.2.0" }
+trustgrant-verify = { path = "../crates/trustgrant-verify", version = "0.2.0" }
+trustgrant-issue = { path = "../crates/trustgrant-issue", version = "0.2.0" }
+trustgrant-evaluate = { path = "../crates/trustgrant-evaluate", version = "0.2.0" }
 
 [dependencies.trustgrant]
 path = "../crates/trustgrant"

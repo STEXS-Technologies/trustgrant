@@ -5,11 +5,16 @@ use std::process::ExitCode;
 use chrono::{TimeZone, Utc};
 use thiserror::Error;
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, DelegatedPrincipalRef, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, ResolvedSignerBinding, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TrustGrantError, VerificationMetadata, VerificationPipeline,
-    VerificationPosture, VerifiedRevocationState,
+    TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+};
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
 };
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{

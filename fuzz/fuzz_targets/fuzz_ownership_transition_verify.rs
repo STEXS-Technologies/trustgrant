@@ -3,12 +3,12 @@ use libfuzzer_sys::fuzz_target;
 
 use chrono::{TimeZone, Utc};
 
-use trustgrant::{
-    AuthorityDiscoverySource, AuthorityId, AuthorityKeyRecord, KeyId, OwnershipTransitionVerifier,
-    RawOwnershipTransitionDocument, ResolvedSignerBinding, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TrustGrantError, ValidatedPrincipal,
-    VerificationContext, VerificationPosture,
-};
+use trustgrant::{TrustGrantError, VerificationContext, VerificationPosture};
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::{RawOwnershipTransitionDocument, ValidatedPrincipal};
+use trustgrant_domain::{AuthorityId, KeyId};
+use trustgrant_ownership::OwnershipTransitionVerifier;
+use trustgrant_ports::{AuthorityDiscoverySource, SignatureVerificationRequest, SignatureVerifier};
 
 struct FuzzSignatureVerifier;
 

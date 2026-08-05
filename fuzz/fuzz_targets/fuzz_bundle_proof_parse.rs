@@ -1,12 +1,16 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use trustgrant::{
-    BundleRevocationProof, ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind,
-    TrustGrantId, TrustGrantProofBundle, document::RawOwnershipTransitionDocument,
+use trustgrant::TrustGrantProofBundle;
+use trustgrant_discovery::{
     parse_authority_discovery_document, parse_delegated_principal_key_document,
-    parse_revocation_status_proof,
 };
+use trustgrant_document::RawOwnershipTransitionDocument;
+use trustgrant_domain::TrustGrantId;
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, parse_revocation_status_proof,
+};
+use trustgrant_verify::BundleRevocationProof;
 
 // Fuzz the proof bundle assembly path by parsing random bytes as each
 // supported document type and inserting into the bundle. Ensures that

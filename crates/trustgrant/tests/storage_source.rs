@@ -10,7 +10,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use trustgrant::{AuthorityId, StorageSource, StoredGrantId, TrustGrantError};
+use trustgrant::TrustGrantError;
+use trustgrant_domain::AuthorityId;
+use trustgrant_ports::{StorageSource, StoredGrantId};
 
 /// In-memory storage implementing `StorageSource` with interior mutability
 /// so the store/load round-trip actually persists data.

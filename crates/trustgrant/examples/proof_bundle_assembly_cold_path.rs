@@ -3,12 +3,16 @@ use std::num::ParseIntError;
 use std::process::ExitCode;
 
 use thiserror::Error;
-use trustgrant::{
-    BundleRevocationProof, ProofFinality, RawOwnershipTransitionDocument,
-    RevocationFreshnessPolicy, RevocationSourceKind, TrustGrantError, TrustGrantId,
-    TrustGrantProofBundle, parse_authority_discovery_document,
-    parse_delegated_principal_key_document, parse_revocation_status_proof,
+use trustgrant::{TrustGrantError, TrustGrantProofBundle};
+use trustgrant_discovery::{
+    parse_authority_discovery_document, parse_delegated_principal_key_document,
 };
+use trustgrant_document::RawOwnershipTransitionDocument;
+use trustgrant_domain::TrustGrantId;
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, parse_revocation_status_proof,
+};
+use trustgrant_verify::BundleRevocationProof;
 
 const DELEGATED_ROOT_DISCOVERY_JSON: &str = r#"{
   "authority_id":"https://issuer.example.com",

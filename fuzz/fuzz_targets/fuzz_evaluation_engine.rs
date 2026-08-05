@@ -14,14 +14,23 @@ use std::sync::OnceLock;
 use chrono::{Duration, Utc};
 
 use trustgrant::{
-    AuthorityId, AuthorityKeyRecord, CustomOperationName, DelegatedPrincipalRef,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, IntentId, MintContext,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, TrustGrantError, ValidatedTrustGrantDocument, VerificationMetadata,
-    VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
+    EvaluationEngine, EvaluationRequest, IntentId, RequestedCapability, RequestedOperation,
+    ResourceBinding, ResourceContext, ResourceRef, TrustGrantError, VerificationMetadata,
+    VerificationPosture,
 };
+use trustgrant_discovery::{
+    AuthorityKeyRecord, DelegatedPrincipalRef, ResolvedSignerBinding, SignatureProfile,
+};
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
+use trustgrant_domain::{
+    AuthorityId, CustomOperationName, OwnershipProofKind, OwnershipVerificationRecord,
+};
+use trustgrant_evaluate::{EvaluationDenyReason, MintContext};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, TrustGrantError> {
     let now = Utc::now();

@@ -4,10 +4,8 @@ use libfuzzer_sys::fuzz_target;
 use chrono::{TimeZone, Utc};
 use std::collections::BTreeMap;
 
-use trustgrant::{
-    TrustGrantDraft, TrustGrantDraftAuthorities,
-    document::raw::{RawCapabilities, RawResourceScope, RawScope},
-};
+use trustgrant::{TrustGrantDraft, TrustGrantDraftAuthorities};
+use trustgrant_document::raw::{RawCapabilities, RawResourceScope, RawScope};
 
 // Fuzz the TrustGrantDraft builder and serialization paths.
 //
@@ -43,10 +41,10 @@ fuzz_target!(|data: &[u8]| {
             let draft = draft.with_default_audience_scope(Vec::new());
 
             if let Ok(draft) = draft.with_lineage(
-                trustgrant::GrantSeriesId::generate(),
-                trustgrant::GrantRevision::new(1).unwrap(),
+                trustgrant_domain::GrantSeriesId::generate(),
+                trustgrant_domain::GrantRevision::new(1).unwrap(),
                 None,
-                trustgrant::SupersessionPolicy::Coexist,
+                trustgrant_domain::SupersessionPolicy::Coexist,
             ) {
                 // 4. Serialize to signable document
                 if let Ok(signable) = draft.signable_document() {

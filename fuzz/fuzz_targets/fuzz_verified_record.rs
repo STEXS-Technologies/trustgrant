@@ -5,13 +5,15 @@ use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use libfuzzer_sys::fuzz_target;
 use std::borrow::Cow;
 use std::sync::OnceLock;
-use trustgrant::{
-    AuthorityKeyRecord, CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord,
-    ProofFinality, RawTrustGrantDocument, ResolvedSignerBinding, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, ValidatedTrustGrantDocument,
-    VerificationMetadata, VerificationPosture, VerifiedRevocationState, VerifiedTrustGrant,
-    VerifiedTrustGrantRecord, canonicalize_trustgrant,
+use trustgrant::{VerificationMetadata, VerificationPosture, VerifiedTrustGrantRecord};
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
+use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
 };
+use trustgrant_verify::{CanonicalizationProfile, VerifiedTrustGrant, canonicalize_trustgrant};
 
 const INTEGRITY_KEY: &[u8] = b"fuzz-verified-record-integrity-key";
 

@@ -5,12 +5,12 @@ use std::process::ExitCode;
 
 use chrono::{TimeZone, Utc};
 use thiserror::Error;
-use trustgrant::document::raw::{
+use trustgrant::{TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError};
+use trustgrant_document::raw::{
     RawCapabilities, RawMintingConstraints, RawResourceScope, RawResourceType, RawScope,
     RawSelector, RawTypeCapabilities, RawTypeConstraints,
 };
-use trustgrant::domain::Utf16Key;
-use trustgrant::{TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError};
+use trustgrant_domain::Utf16Key;
 
 #[derive(Debug, Error)]
 enum IssueSignedColdPathError {

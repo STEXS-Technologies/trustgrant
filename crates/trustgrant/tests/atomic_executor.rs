@@ -13,15 +13,22 @@ use std::thread;
 use chrono::{TimeZone, Utc};
 
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    EvaluationDenyReason, EvaluationEngine, EvaluationRequest, InMemoryAtomicInventoryExecutor,
-    InMemoryExecutionError, IntentId, MAX_AUDIT_LOG_LENGTH, MintContext,
-    MutationAuthorizationError, MutationRequest, OwnershipProofKind, OwnershipVerificationRecord,
-    ProofFinality, RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, TemplateRef, TrustGrantError, VerificationMetadata, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationRequest, IntentId, MutationRequest,
+    RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext, ResourceRef,
+    TrustGrantError, VerificationMetadata, VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor,
+    InMemoryExecutionError, MAX_AUDIT_LOG_LENGTH, MintContext, MutationAuthorizationError,
+    TemplateRef,
+};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 // ---------------------------------------------------------------------------
 // Helpers (mirror patterns from execution.rs unit tests)
@@ -78,9 +85,9 @@ fn verified_grant_ex(mint: bool, max_total: u64, max_per_user: u64) -> VerifiedT
         .replace("__MAX_PER_USER__", &max_per_user.to_string())
         .replace("__OPERATIONS__", operations);
 
-    let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&document)
+    let raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&document)
         .unwrap_or_else(|error| panic!("grant should parse: {error}"));
-    let validated = trustgrant::document::ValidatedTrustGrantDocument::try_from(raw)
+    let validated = trustgrant_document::ValidatedTrustGrantDocument::try_from(raw)
         .unwrap_or_else(|error| panic!("grant should validate: {error}"));
     let signer = ResolvedSignerBinding::new(
         authority("https://issuer.example.com"),
@@ -740,7 +747,9 @@ fn mutation_callback_receives_authorization() {
         .register_resource(&resource, 1)
         .unwrap_or_else(|error| panic!("resource should register: {error}"));
 
-    let callback_authorization = Arc::new(Mutex::new(None::<trustgrant::MutationAuthorization>));
+    let callback_authorization = Arc::new(Mutex::new(
+        None::<trustgrant_evaluate::MutationAuthorization>,
+    ));
     let captured = Arc::clone(&callback_authorization);
 
     let result = executor

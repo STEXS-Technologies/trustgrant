@@ -3,10 +3,10 @@ use std::num::ParseIntError;
 use std::process::ExitCode;
 
 use thiserror::Error;
-use trustgrant::{
-    CanonicalizationProfile, RawOwnershipTransitionDocument, TrustGrantError,
-    canonicalize_transition_acceptance, canonicalize_transition_proposal,
-};
+use trustgrant::TrustGrantError;
+use trustgrant_document::RawOwnershipTransitionDocument;
+use trustgrant_domain::CanonicalizationProfile;
+use trustgrant_ownership::{canonicalize_transition_acceptance, canonicalize_transition_proposal};
 
 const OWNERSHIP_TRANSITION_JSON: &str = r#"{
   "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",

@@ -3,9 +3,10 @@ use std::num::ParseIntError;
 use std::process::ExitCode;
 
 use thiserror::Error;
-use trustgrant::{
-    CanonicalizationProfile, RawTrustGrantDocument, TrustGrantError, canonicalize_trustgrant,
-};
+use trustgrant::TrustGrantError;
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::CanonicalizationProfile;
+use trustgrant_verify::canonicalize_trustgrant;
 
 const VALID_TRUSTGRANT_JSON: &str = r#"{
   "trustgrant_id":"tg_123e4567-e89b-42d3-a456-426614174000",

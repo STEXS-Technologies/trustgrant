@@ -1,6 +1,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::{ProofFinality, RevocationSourceKind, VerificationPolicy, VerificationPosture};
+use trustgrant::VerificationPosture;
+use trustgrant_revocation::{ProofFinality, RevocationSourceKind};
+use trustgrant_verify::VerificationPolicy;
 
 fuzz_target!(|data: &[u8]| {
     if data.is_empty() {

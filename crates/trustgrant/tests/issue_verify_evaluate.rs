@@ -17,21 +17,30 @@ use std::collections::BTreeMap;
 
 use chrono::{TimeZone, Utc};
 
-use trustgrant::document::raw::{
+use trustgrant::{
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture,
+};
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_document::raw::{
     RawAudienceEntry, RawCapabilities, RawMintingConstraints, RawOperationScope, RawResourceScope,
     RawResourceType, RawScope, RawSelector, RawTypeCapabilities, RawTypeConstraints,
 };
-use trustgrant::domain::Utf16Key;
-use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    CustomOperationName, EvaluationDenyReason, EvaluationEngine, EvaluationOutcome,
-    EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest,
-    OwnershipProofKind, OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument,
-    RequestedCapability, RequestedOperation, ResolvedSignerBinding, ResourceBinding,
-    ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind, RevocationStatus,
-    SignatureProfile, SignatureVerificationRequest, SignatureVerifier, TemplateRef,
-    TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError, VerificationMetadata,
-    VerificationPipeline, VerificationPosture, VerifiedRevocationState,
+use trustgrant_domain::Utf16Key;
+use trustgrant_domain::{
+    AuthorityId, CustomOperationName, OwnershipProofKind, OwnershipVerificationRecord,
+};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
 };
 
 // ---------------------------------------------------------------------------
@@ -299,9 +308,9 @@ fn make_recognize_revocable_grant_json() -> String {
         .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
     // Re-parse, inject revocation, re-serialize
-    let mut raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+    let mut raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
         .unwrap_or_else(|error| panic!("re-parse should succeed: {error}"));
-    raw.revocation = Some(trustgrant::document::raw::RawRevocation::new(
+    raw.revocation = Some(trustgrant_document::raw::RawRevocation::new(
         true,
         "https://issuer.example.com/revocation",
     ));
@@ -374,16 +383,13 @@ fn make_recognize_mint_revocable_block_minting_only_grant_json() -> String {
         .unwrap_or_else(|error| panic!("serialization should succeed: {error}"));
 
     // Re-parse, inject revocation with block_minting_only effect, re-serialize
-    let mut raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(&json)
+    let mut raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(&json)
         .unwrap_or_else(|error| panic!("re-parse should succeed: {error}"));
     raw.revocation = Some(
-        trustgrant::document::raw::RawRevocation::new(
-            true,
-            "https://issuer.example.com/revocation",
-        )
-        .with_post_revocation_effect(
-            trustgrant::document::raw::PostRevocationEffect::BlockMintingOnly,
-        ),
+        trustgrant_document::raw::RawRevocation::new(true, "https://issuer.example.com/revocation")
+            .with_post_revocation_effect(
+                trustgrant_document::raw::PostRevocationEffect::BlockMintingOnly,
+            ),
     );
     raw.to_json_string()
         .unwrap_or_else(|error| panic!("final serialization should succeed: {error}"))
@@ -523,7 +529,7 @@ fn envelope_expiry() -> chrono::DateTime<Utc> {
 /// store. `EvaluationEngine::evaluate` is read-only and refuses mint requests
 /// (F5).
 fn mint_outcome(
-    grant: &trustgrant::VerifiedTrustGrant,
+    grant: &trustgrant_verify::VerifiedTrustGrant,
     request: EvaluationRequest,
 ) -> EvaluationOutcome {
     let mut executor = InMemoryAtomicInventoryExecutor::new();

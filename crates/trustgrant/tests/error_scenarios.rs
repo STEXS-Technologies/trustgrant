@@ -10,16 +10,23 @@
 use chrono::{TimeZone, Utc};
 
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    EvaluationDenyReason, EvaluationEngine, EvaluationOutcome, EvaluationRequest,
-    InMemoryAtomicInventoryExecutor, IntentId, MintContext, MutationRequest, OwnershipProofKind,
-    OwnershipVerificationRecord, ProofFinality, RawTrustGrantDocument, RequestedCapability,
-    RequestedOperation, ResolvedSignerBinding, ResourceBinding, ResourceContext, ResourceRef,
-    RevocationRecord, RevocationSourceKind, RevocationStatus, SignatureProfile,
-    SignatureVerificationRequest, SignatureVerifier, TemplateRef, TrustGrantError,
-    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
-    VerifiedTrustGrant,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::{AuthorityId, OwnershipProofKind, OwnershipVerificationRecord};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::VerifiedTrustGrant;
 
 // ---------------------------------------------------------------------------
 // Base valid JSON (same as evaluation.rs)
@@ -155,7 +162,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         SignatureProfile::new("jcs+ed25519", "RFC8785")
             .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
         Some(
-            trustgrant::DelegatedPrincipalRef::new("service", "issuer-worker")
+            trustgrant_discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
                 .unwrap_or_else(|error| panic!("delegated principal should be valid: {error}")),
         ),
     )
@@ -560,9 +567,9 @@ fn operation_deny_list_overlap_rejected_at_validation() {
   "issuer_principal":{"kind":"service","id":"issuer-worker"}
 }"#;
 
-    let raw = trustgrant::document::RawTrustGrantDocument::parse_json_str(json)
+    let raw = trustgrant_document::RawTrustGrantDocument::parse_json_str(json)
         .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
-    let validated = trustgrant::document::ValidatedTrustGrantDocument::try_from(raw);
+    let validated = trustgrant_document::ValidatedTrustGrantDocument::try_from(raw);
     assert_eq!(
         validated,
         Err(TrustGrantError::OverlappingOperationAllowDeny {

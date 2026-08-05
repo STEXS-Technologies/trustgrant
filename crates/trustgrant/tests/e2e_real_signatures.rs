@@ -12,18 +12,20 @@ use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use trustgrant::{
-    AuthorityId, EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation,
-    ResourceBinding, ResourceContext, ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities,
-    TrustGrantError, VerifiedRevocationState,
-    discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile},
-    document::raw::{
-        RawCapabilities, RawMintingConstraints, RawResourceScope, RawResourceType, RawScope,
-        RawSelector, RawTypeCapabilities, RawTypeConstraints,
-    },
-    domain::{CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord, Utf16Key},
-    ports::{SignatureVerificationRequest, SignatureVerifier, VerificationPosture},
-    verify::{VerificationMetadata, VerificationPipeline},
+    EvaluationEngine, EvaluationRequest, RequestedCapability, RequestedOperation, ResourceBinding,
+    ResourceContext, ResourceRef, TrustGrantDraft, TrustGrantDraftAuthorities, TrustGrantError,
+    VerificationMetadata, VerificationPipeline, VerificationPosture,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::raw::{
+    RawCapabilities, RawMintingConstraints, RawResourceScope, RawResourceType, RawScope,
+    RawSelector, RawTypeCapabilities, RawTypeConstraints,
+};
+use trustgrant_domain::{
+    AuthorityId, CanonicalizationProfile, OwnershipProofKind, OwnershipVerificationRecord, Utf16Key,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::VerifiedRevocationState;
 
 // ---------------------------------------------------------------------------
 
@@ -120,7 +122,7 @@ fn e2e_real_signing_and_verification() {
         .unwrap_or_else(|e| panic!("signable: {e}"));
 
     let canonical_bytes =
-        trustgrant::canonicalize_trustgrant(&signable, CanonicalizationProfile::Rfc8785)
+        trustgrant_verify::canonicalize_trustgrant(&signable, CanonicalizationProfile::Rfc8785)
             .unwrap_or_else(|e| panic!("canonicalize: {e}"));
 
     let signature = signing_key.sign(canonical_bytes.as_slice());

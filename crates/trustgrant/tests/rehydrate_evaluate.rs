@@ -21,16 +21,27 @@ use chrono::{TimeZone, Utc};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use trustgrant::{
-    AtomicExecutionResult, AtomicInventoryExecutor, AuthorityId, AuthorityKeyRecord,
-    CanonicalizationProfile, CustomOperationName, EvaluationDenyReason, EvaluationEngine,
-    EvaluationOutcome, EvaluationRequest, InMemoryAtomicInventoryExecutor, IntentId, MintContext,
-    MutationRequest, OwnershipProofKind, OwnershipVerificationRecord, ProofFinality,
-    RawTrustGrantDocument, RequestedCapability, RequestedOperation, ResolvedSignerBinding,
-    ResourceBinding, ResourceContext, ResourceRef, RevocationRecord, RevocationSourceKind,
-    RevocationStatus, SignatureProfile, SignatureVerificationRequest, SignatureVerifier,
-    TemplateRef, TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
-    VerifiedRevocationState, VerifiedTrustGrant, VerifiedTrustGrantRecord, canonicalize_trustgrant,
+    AtomicInventoryExecutor, EvaluationEngine, EvaluationOutcome, EvaluationRequest, IntentId,
+    MutationRequest, RequestedCapability, RequestedOperation, ResourceBinding, ResourceContext,
+    ResourceRef, TrustGrantError, VerificationMetadata, VerificationPipeline, VerificationPosture,
+    VerifiedTrustGrantRecord,
 };
+use trustgrant_discovery::{AuthorityKeyRecord, ResolvedSignerBinding, SignatureProfile};
+use trustgrant_document::RawTrustGrantDocument;
+use trustgrant_domain::{
+    AuthorityId, CanonicalizationProfile, CustomOperationName, OwnershipProofKind,
+    OwnershipVerificationRecord,
+};
+use trustgrant_evaluate::{
+    AtomicExecutionResult, EvaluationDenyReason, InMemoryAtomicInventoryExecutor, MintContext,
+    TemplateRef,
+};
+use trustgrant_ports::{SignatureVerificationRequest, SignatureVerifier};
+use trustgrant_revocation::{
+    ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
+    VerifiedRevocationState,
+};
+use trustgrant_verify::{VerifiedTrustGrant, canonicalize_trustgrant};
 
 // ---------------------------------------------------------------------------
 // Real ed25519 signing material (deterministic fixed seed)
@@ -247,7 +258,7 @@ fn signer_binding() -> ResolvedSignerBinding {
         SignatureProfile::new("jcs+ed25519", "RFC8785")
             .unwrap_or_else(|error| panic!("signature profile should be valid: {error}")),
         Some(
-            trustgrant::DelegatedPrincipalRef::new("service", "issuer-worker")
+            trustgrant_discovery::DelegatedPrincipalRef::new("service", "issuer-worker")
                 .unwrap_or_else(|error| panic!("delegated principal should be valid: {error}")),
         ),
     )
@@ -270,7 +281,7 @@ fn sign_document(raw: &mut RawTrustGrantDocument) {
 fn verify_grant(
     json: &str,
     revocation_status: RevocationStatus,
-) -> trustgrant::VerificationArtifacts {
+) -> trustgrant_verify::VerificationArtifacts {
     let mut raw = RawTrustGrantDocument::parse_json_str(json)
         .unwrap_or_else(|error| panic!("raw document should parse: {error}"));
     sign_document(&mut raw);
@@ -291,7 +302,7 @@ fn verify_grant(
 /// Builds a keyed, rehydratable record from a pipeline's verification
 /// artifacts, protecting the full payload (wire document, normalized
 /// document, metadata, canonical bytes, and signature) with the integrity key.
-fn make_record(artifacts: &trustgrant::VerificationArtifacts) -> VerifiedTrustGrantRecord {
+fn make_record(artifacts: &trustgrant_verify::VerificationArtifacts) -> VerifiedTrustGrantRecord {
     VerifiedTrustGrantRecord::from_with_integrity_key(
         artifacts.verified_grant(),
         artifacts.wire_document(),

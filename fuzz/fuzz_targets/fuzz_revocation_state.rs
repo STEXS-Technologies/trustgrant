@@ -1,8 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use trustgrant::{
-    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind,
-    revocation::parse_revocation_status_proof,
+use trustgrant_revocation::{
+    ProofFinality, RevocationFreshnessPolicy, RevocationSourceKind, parse_revocation_status_proof,
 };
 
 fuzz_target!(|data: &[u8]| {
