@@ -7,6 +7,7 @@ use crate::{
     AuthorityId, GrantRevision, ResourceTypeName, SelectorKind, TransitionId, TransitionSeriesId,
 };
 use trustgrant_error::TrustGrantError;
+use trustgrant_error::limits::{MAX_SELECTOR_VALUE_BYTES, ensure_string_limit};
 
 /// Describes the lineage of one ownership transition within a transition
 /// series.
@@ -108,6 +109,17 @@ impl OwnershipSelector {
 
         for value in values {
             let normalized = normalize_non_empty("ownership_selector.value", &value)?.to_owned();
+
+            // The wire path is bounded by the ownership-transition JSON cap
+            // (32 KB) and `MAX_SELECTOR_VALUE_BYTES` at document validation,
+            // but the direct domain API has no such ceiling. Enforce the same
+            // limit here so the domain cannot construct an unbounded selector
+            // value that a verifier would later accept.
+            ensure_string_limit(
+                "ownership_selector.value",
+                &normalized,
+                MAX_SELECTOR_VALUE_BYTES,
+            )?;
 
             if !seen.insert(normalized.clone()) {
                 return Err(TrustGrantError::DuplicateSelector);
@@ -519,6 +531,7 @@ mod tests {
     };
     use crate::{AuthorityId, GrantRevision, ResourceTypeName, TransitionId, TransitionSeriesId};
     use trustgrant_error::TrustGrantError;
+    use trustgrant_error::limits::MAX_SELECTOR_VALUE_BYTES;
 
     #[test]
     fn ownership_transition_record_rejects_same_from_and_to_authority() {
@@ -703,6 +716,26 @@ mod tests {
             vec!["canonical_item_1".to_owned(), "canonical_item_1".to_owned()],
         );
         assert_eq!(result, Err(TrustGrantError::DuplicateSelector));
+    }
+
+    #[test]
+    fn ownership_selector_rejects_oversized_value() {
+        // The direct domain API must enforce the same selector-value cap as
+        // the wire validation path, so a verifier cannot later accept an
+        // unbounded value constructed through `OwnershipSelector::new`.
+        let oversized = "a".repeat(MAX_SELECTOR_VALUE_BYTES + 1);
+        let result = OwnershipSelector::new("id", vec![oversized]);
+        assert_eq!(
+            result,
+            Err(TrustGrantError::StringTooLong {
+                field: "ownership_selector.value",
+                max_bytes: MAX_SELECTOR_VALUE_BYTES,
+            })
+        );
+
+        // An exactly-at-limit value is still accepted.
+        let at_limit = "a".repeat(MAX_SELECTOR_VALUE_BYTES);
+        assert!(OwnershipSelector::new("id", vec![at_limit]).is_ok());
     }
 
     // ── Line 138: empty resource scope selectors ────────────────────────

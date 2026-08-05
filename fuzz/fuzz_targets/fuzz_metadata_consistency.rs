@@ -1,62 +1,63 @@
 #![no_main]
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use libfuzzer_sys::fuzz_target;
 use trustgrant::{
     AuthorityId, AuthorityKeyRecord, DelegatedPrincipalRef, OwnershipProofKind,
     OwnershipVerificationRecord, ProofFinality, ResolvedSignerBinding, RevocationRecord,
-    RevocationSourceKind, RevocationStatus, SignatureProfile, ValidatedTrustGrantDocument,
-    VerificationMetadata, VerificationPosture, VerifiedRevocationState,
+    RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
+    SignatureVerifier, TrustGrantError, TrustGrantId, ValidatedTrustGrantDocument,
+    VerificationMetadata, VerificationPipeline, VerificationPosture, VerifiedRevocationState,
     document::RawTrustGrantDocument,
     verify::{CanonicalizationProfile, ensure_metadata_matches_document},
 };
 
-fuzz_target!(|data: &[u8]| {
-    // Step 1: Parse and validate a document from fuzzer bytes.
-    let Ok(raw) = RawTrustGrantDocument::parse_json_bytes(data) else {
-        return;
-    };
-    let Ok(validated) = ValidatedTrustGrantDocument::try_from(raw.clone()) else {
-        return;
-    };
+struct PermissiveSignatureVerifier;
 
-    // Step 2: Build verification metadata from the document's own fields.
-    let now = Utc::now();
+impl SignatureVerifier for PermissiveSignatureVerifier {
+    fn verify_signature(
+        &self,
+        _request: &SignatureVerificationRequest<'_>,
+    ) -> Result<(), TrustGrantError> {
+        // Accept every signature during fuzzing — we are looking for panics,
+        // not signature correctness. The grant-binding check runs before the
+        // signature-encoding gate, so this target still exercises
+        // `ensure_revocation_state_is_acceptable` regardless of the stored
+        // signature's validity.
+        Ok(())
+    }
+}
 
-    let issuer_authority = match AuthorityId::new(raw.issuer_authority.as_str()) {
-        Ok(a) => a,
-        Err(_) => return,
-    };
+/// Builds verification metadata whose revocation record (for revocable docs)
+/// is bound to `revocation_grant_id`, or the document's own grant id when
+/// `revocation_grant_id` is `None`. Driving the pipeline with bound vs
+/// unbound/mismatched records exercises the round-6 grant-binding check's
+/// accept and reject branches.
+fn build_metadata(
+    raw: &RawTrustGrantDocument,
+    now: DateTime<Utc>,
+    revocation_grant_id: Option<TrustGrantId>,
+) -> Option<VerificationMetadata> {
+    let issuer_authority = AuthorityId::new(raw.issuer_authority.as_str()).ok()?;
 
-    let not_after = match raw.issued_at.checked_add_signed(Duration::days(365)) {
-        Some(t) => t,
-        None => return,
-    };
+    let not_after = raw.issued_at.checked_add_signed(Duration::days(365))?;
 
     // Valid 32-byte ed25519 public key — placeholder strings would fail
     // `AuthorityKeyRecord::new` deterministically, killing the target before
-    // it reaches `ensure_metadata_matches_document`.
-    let key_record = match AuthorityKeyRecord::new(
+    // it reaches the consistency checks.
+    let key_record = AuthorityKeyRecord::new(
         raw.key_id.as_str(),
         "ed25519",
         "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
         raw.issued_at,
         not_after,
-    ) {
-        Ok(k) => k,
-        Err(_) => return,
-    };
+    )
+    .ok()?;
 
-    let signature_profile = match SignatureProfile::new("jcs+ed25519", "RFC8785") {
-        Ok(p) => p,
-        Err(_) => return,
-    };
+    let signature_profile = SignatureProfile::new("jcs+ed25519", "RFC8785").ok()?;
 
     let delegated_principal = match raw.issuer_principal.as_ref() {
         Some(principal) => {
-            match DelegatedPrincipalRef::new(principal.kind.as_str(), principal.id.as_str()) {
-                Ok(p) => Some(p),
-                Err(_) => return,
-            }
+            DelegatedPrincipalRef::new(principal.kind.as_str(), principal.id.as_str()).ok()
         }
         None => None,
     };
@@ -68,14 +69,8 @@ fuzz_target!(|data: &[u8]| {
         delegated_principal,
     );
 
-    let origin_authority = match AuthorityId::new(raw.origin_authority.as_str()) {
-        Ok(a) => a,
-        Err(_) => return,
-    };
-    let active_owning_authority = match AuthorityId::new(raw.active_owning_authority.as_str()) {
-        Ok(a) => a,
-        Err(_) => return,
-    };
+    let origin_authority = AuthorityId::new(raw.origin_authority.as_str()).ok()?;
+    let active_owning_authority = AuthorityId::new(raw.active_owning_authority.as_str()).ok()?;
 
     let ownership = OwnershipVerificationRecord::new(
         origin_authority,
@@ -86,34 +81,77 @@ fuzz_target!(|data: &[u8]| {
     );
 
     let revocation = if raw.revocation.as_ref().is_some_and(|r| r.revocable) {
-        let expires_at = match now.checked_add_signed(Duration::minutes(5)) {
-            Some(t) => t,
-            None => return,
-        };
-        match RevocationRecord::new(
-            RevocationStatus::Active,
-            RevocationSourceKind::Api,
-            ProofFinality::Observed,
-            now,
-            expires_at,
-        ) {
-            Ok(record) => VerifiedRevocationState::Checked(record),
-            Err(_) => return,
-        }
+        let expires_at = now.checked_add_signed(Duration::minutes(5))?;
+        let grant_id =
+            revocation_grant_id.or_else(|| raw.trustgrant_id.parse::<TrustGrantId>().ok())?;
+        VerifiedRevocationState::Checked(
+            RevocationRecord::for_grant(
+                grant_id,
+                RevocationStatus::Active,
+                RevocationSourceKind::Api,
+                ProofFinality::Observed,
+                now,
+                expires_at,
+            )
+            .ok()?,
+        )
     } else {
         VerifiedRevocationState::NonRevocable
     };
 
-    let metadata = VerificationMetadata::new(
+    Some(VerificationMetadata::new(
         now,
         VerificationPosture::Online,
         signer_binding,
         ownership,
         revocation,
-    );
+    ))
+}
 
-    // Step 3: Call ensure_metadata_matches_document — must never panic.
+fuzz_target!(|data: &[u8]| {
+    // Step 1: Parse and validate a document from fuzzer bytes.
+    let Ok(raw) = RawTrustGrantDocument::parse_json_bytes(data) else {
+        return;
+    };
+    let Ok(validated) = ValidatedTrustGrantDocument::try_from(raw.clone()) else {
+        return;
+    };
+
+    let now = Utc::now();
+
+    // Step 2: Build metadata whose revocation record is bound to the
+    // document's own grant id (the legitimate case).
+    let Some(metadata) = build_metadata(&raw, now, None) else {
+        return;
+    };
+
+    // Step 3: ensure_metadata_matches_document must never panic.
     let _result =
         ensure_metadata_matches_document(&metadata, &validated, CanonicalizationProfile::Rfc8785);
-    // Both Ok and Err are valid; the point is no panics.
+
+    // Step 4: Drive the verification pipeline so `verify_impl` reaches
+    // `ensure_revocation_state_is_acceptable`. Run it with a bound record
+    // (accept branch) and with unbound / mismatched records (reject branch,
+    // `RevocationProofGrantMismatch`). Both Ok and Err are valid — the point
+    // is no panics.
+    let pipeline = VerificationPipeline::new();
+    let verifier = PermissiveSignatureVerifier;
+
+    let _ = pipeline.verify_json_bytes(data, &verifier, metadata);
+
+    // Unbound: a nil-sentinel-bound record must be rejected by the binding
+    // check (mirrors the legacy `RevocationRecord::new` shape).
+    if let Some(unbound) = build_metadata(&raw, now, Some(TrustGrantId::unbound_sentinel())) {
+        let _ = pipeline.verify_json_bytes(data, &verifier, unbound);
+    }
+
+    // Mismatched: a record bound to a different (valid v4) grant must also be
+    // rejected.
+    let mismatched_id: TrustGrantId = match "tg_123e4567-e89b-42d3-a456-426614174099".parse() {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    if let Some(mismatched) = build_metadata(&raw, now, Some(mismatched_id)) {
+        let _ = pipeline.verify_json_bytes(data, &verifier, mismatched);
+    }
 });

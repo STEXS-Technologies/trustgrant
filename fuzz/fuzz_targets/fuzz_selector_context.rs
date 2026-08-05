@@ -39,7 +39,8 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // stable_key() must never panic and must be deterministic: two
-    // evaluations of the same context produce the same canonical key.
+    // evaluations of the same context produce the same outcome (the same
+    // canonical key, or the same rejection for a truncated context).
     let forward_key = ctx.stable_key();
     assert_eq!(
         forward_key,
@@ -47,8 +48,10 @@ fuzz_target!(|data: &[u8]| {
         "stable_key must be deterministic"
     );
 
-    // stable_key() must be invariant under insertion order: rebuilding the
-    // same (kind, value) pairs in reverse order yields the same key.
+    // Fail-closed invariant: rebuilding the same (kind, value) pairs in
+    // reverse order must produce the SAME outcome. Within limits both
+    // produce the identical key; when a collection limit is hit, both must
+    // be REJECTED identically — never two different order-dependent keys.
     let mut reversed = SelectorContext::new();
     for chunk in chunks.iter().rev() {
         if chunk.is_empty() {
@@ -70,9 +73,18 @@ fuzz_target!(|data: &[u8]| {
 
         let _ = reversed.insert(kind_str, value_str);
     }
-    assert_eq!(
-        forward_key,
-        reversed.stable_key(),
-        "stable_key must be invariant under insertion order"
-    );
+
+    match (forward_key, reversed.stable_key()) {
+        (Ok(forward), Ok(reversed_key)) => assert_eq!(
+            forward, reversed_key,
+            "stable_key must be invariant under insertion order"
+        ),
+        // A truncated context is REJECTED for both insertion orders: the
+        // surviving subset is order-dependent, so fail closed rather than
+        // emit an order-dependent key.
+        (Err(_), Err(_)) => {}
+        (Ok(_), Err(_)) | (Err(_), Ok(_)) => {
+            panic!("truncation must be order-independent")
+        }
+    }
 });

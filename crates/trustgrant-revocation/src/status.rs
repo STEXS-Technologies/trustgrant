@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use trustgrant_domain::TrustGrantId;
 use trustgrant_error::TrustGrantError;
@@ -14,7 +13,7 @@ use trustgrant_error::TrustGrantError;
 /// rejects any record whose bound grant does not match the document being
 /// verified, so records tagged with this sentinel always fail closed instead
 /// of silently passing a misrouted status.
-const UNBOUND_GRANT_ID: TrustGrantId = TrustGrantId::from_uuid(Uuid::nil());
+const UNBOUND_GRANT_ID: TrustGrantId = TrustGrantId::unbound_sentinel();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -202,7 +201,20 @@ impl RevocationRecord {
         self.fresh_until
     }
 
-    /// Revocation freshness is required for safe cached verification.
+    /// Reports whether the record is still fresh at `timestamp`.
+    ///
+    /// This is intentionally one-sided: it checks only the upper bound
+    /// (`timestamp <= fresh_until`) and treats any timestamp earlier than
+    /// `checked_at` as fresh. A lower bound (`checked_at <= timestamp`) would
+    /// reject legitimate evaluations that predate the revocation check — e.g.
+    /// a not-yet-valid grant evaluated at a historical timestamp before the
+    /// record's `checked_at` (the read-only `evaluate` path accepts an
+    /// arbitrary `evaluated_at`). The executor re-stamps `evaluated_at` to
+    /// `Utc::now()` and the pipeline rejects future-dated records, so in every
+    /// live verification flow `checked_at <= evaluated_at` holds; the one-sided
+    /// semantics here only matter for historical read-only evaluations, where
+    /// denying on the lower bound would be wrong. Records whose status is
+    /// genuinely stale (`timestamp > fresh_until`) are still reported stale.
     #[must_use]
     pub fn is_fresh_at(&self, timestamp: DateTime<Utc>) -> bool {
         timestamp <= self.fresh_until

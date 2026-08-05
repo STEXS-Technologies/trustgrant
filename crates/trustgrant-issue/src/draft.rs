@@ -466,7 +466,7 @@ impl TrustGrantDraft {
             }
         };
 
-        Ok(RawTrustGrantDocument {
+        let document = RawTrustGrantDocument {
             trustgrant_id: self.trustgrant_id.to_string().into(),
             version: 0,
             grant_series_id: self.grant_series_id.to_string().into(),
@@ -491,7 +491,10 @@ impl TrustGrantDraft {
             signature: CompactString::new(""),
             issuer_principal: self.issuer_principal.clone(),
             interoperability_profile: self.interoperability_profile.clone(),
-        })
+        };
+        validate_signable_document(&document)?;
+
+        Ok(document)
     }
 
     fn into_signable_document(self) -> Result<RawTrustGrantDocument, TrustGrantError> {
@@ -524,7 +527,7 @@ impl TrustGrantDraft {
             }
         };
 
-        Ok(RawTrustGrantDocument {
+        let document = RawTrustGrantDocument {
             trustgrant_id: trustgrant_id.to_string().into(),
             version: 0,
             grant_series_id: grant_series_id.to_string().into(),
@@ -547,7 +550,10 @@ impl TrustGrantDraft {
             signature: CompactString::new(""),
             issuer_principal,
             interoperability_profile,
-        })
+        };
+        validate_signable_document(&document)?;
+
+        Ok(document)
     }
 
     /// Canonicalizes the current signable draft for signing under the TrustGrant
@@ -580,6 +586,23 @@ impl TrustGrantDraft {
         document.signature = signature;
         Ok(document)
     }
+}
+
+/// Runs the full document validation on a signable draft so that issuance
+/// surfaces content errors — selector-value byte bounds, collection limits,
+/// revocation-endpoint validity, issuer-principal fields — with a clear error
+/// instead of silently producing a signed document that will never verify.
+///
+/// The signable document's `signature` member is empty (the issuer signs the
+/// canonical bytes that exclude it), and `ValidatedTrustGrantDocument::try_from`
+/// rejects an empty signature, so validation runs against a clone carrying a
+/// non-empty placeholder. This does not change what is valid — only when the
+/// error surfaces.
+fn validate_signable_document(document: &RawTrustGrantDocument) -> Result<(), TrustGrantError> {
+    let mut for_validation = document.clone();
+    for_validation.signature = CompactString::from("__pending_signature__");
+    ValidatedTrustGrantDocument::try_from(for_validation)?;
+    Ok(())
 }
 
 /// A fluent builder for one issuer-side TrustGrant draft.
@@ -1989,7 +2012,9 @@ mod tests {
                 "principal",
                 vec!["user-1".into()],
             )]),
-            None,
+            // A principal scope is mandatory for a signable document (the
+            // document layer rejects audience entries without one).
+            Some(RawScope::all()),
         )]);
 
         let signable = expect_ok(

@@ -467,7 +467,7 @@ fn rehydrated_grant_with_audience_scope_and_principal_preserves_both() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
 
     // 3. Rehydrate
@@ -524,7 +524,7 @@ fn rehydrated_recognize_grant_allows_matching_request() {
     // 3. Serialize to JSON and deserialize back (simulates disk persistence)
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
 
     // 4. Rehydrate from the persisted record
@@ -552,7 +552,7 @@ fn rehydrated_mint_grant_allows_under_total_limit() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
         .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -573,7 +573,7 @@ fn rehydrated_mint_grant_denies_at_total_limit() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
         .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -609,7 +609,7 @@ fn rehydrated_revoked_grant_preserves_deny_reason() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
         .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -672,7 +672,7 @@ fn rehydrated_custom_operation_grant_allows_custom_op() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
         .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)
@@ -701,7 +701,7 @@ fn rehydrated_grant_with_block_minting_only_allows_recognize() {
     let record = make_record(&artifacts);
     let json = serde_json::to_string(&record)
         .unwrap_or_else(|error| panic!("record should serialize: {error}"));
-    let persisted: VerifiedTrustGrantRecord = serde_json::from_str(&json)
+    let persisted = VerifiedTrustGrantRecord::from_json_str(&json)
         .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
     let rehydrated = persisted
         .try_to_verified_grant_with_integrity_key(INTEGRITY_KEY)

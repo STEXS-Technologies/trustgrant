@@ -5,6 +5,11 @@ pub const MAX_OWNERSHIP_TRANSITION_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_DISCOVERY_JSON_BYTES: usize = 64 * 1024;
 pub const MAX_DELEGATED_PRINCIPAL_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_REVOCATION_PROOF_JSON_BYTES: usize = 4 * 1024;
+/// A persisted [`VerifiedTrustGrantRecord`] is a deterministic function of a
+/// ≤64 KB wire document plus its verification metadata, so a generous 256 KB
+/// cap rejects pathological records before any allocation. Enforced at the
+/// record deserialization entry points before serde runs.
+pub const MAX_PERSISTED_RECORD_JSON_BYTES: usize = 256 * 1024;
 
 pub const MAX_RESOURCE_TYPES: usize = 64;
 pub const MAX_AUDIENCE_ENTRIES: usize = 64;
