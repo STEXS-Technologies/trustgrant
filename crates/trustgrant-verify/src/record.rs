@@ -32,10 +32,10 @@ use trustgrant_domain::{
 use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
 use trustgrant_error::TrustGrantError;
 use trustgrant_error::limits::{
-    MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_RESOURCE_TYPES,
-    MAX_SELECTOR_EXPRESSION_BYTES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR, MAX_SELECTOR_VALUE_BYTES,
-    MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE, ensure_collection_limit,
-    ensure_string_limit,
+    MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_PERSISTED_RECORD_JSON_BYTES,
+    MAX_RESOURCE_TYPES, MAX_SELECTOR_EXPRESSION_BYTES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR,
+    MAX_SELECTOR_VALUE_BYTES, MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE,
+    ensure_collection_limit, ensure_json_size, ensure_string_limit,
 };
 use trustgrant_revocation::VerifiedRevocationState;
 
@@ -210,6 +210,54 @@ impl VerifiedTrustGrantRecord {
             integrity_hmac,
             ..record
         })
+    }
+
+    /// Deserializes a persisted record from a JSON string.
+    ///
+    /// Mirrors the other wire parsers (`RawTrustGrantDocument`,
+    /// `RawOwnershipTransitionDocument`, ...): the raw input byte length is
+    /// checked against [`MAX_PERSISTED_RECORD_JSON_BYTES`] **before** any serde
+    /// allocation, so a pathological record (e.g. an unbounded `canonical_bytes`
+    /// or `integrity_hmac` field) is rejected up front rather than after a full
+    /// in-memory deserialization and a later HMAC/signature failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError::DocumentTooLarge`] when the JSON exceeds
+    /// [`MAX_PERSISTED_RECORD_JSON_BYTES`], or
+    /// [`TrustGrantError::InvalidPersistedVerifiedGrantRecord`] when the input
+    /// is not a valid record.
+    pub fn from_json_str(json: &str) -> Result<Self, TrustGrantError> {
+        ensure_json_size(
+            "verified_trustgrant_record",
+            json.len(),
+            MAX_PERSISTED_RECORD_JSON_BYTES,
+        )?;
+
+        serde_json::from_str(json)
+            .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("record_json"))
+    }
+
+    /// Deserializes a persisted record from JSON bytes.
+    ///
+    /// See [`Self::from_json_str`]; the raw input byte length is checked against
+    /// [`MAX_PERSISTED_RECORD_JSON_BYTES`] before serde runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError::DocumentTooLarge`] when the JSON exceeds
+    /// [`MAX_PERSISTED_RECORD_JSON_BYTES`], or
+    /// [`TrustGrantError::InvalidPersistedVerifiedGrantRecord`] when the input
+    /// is not a valid record.
+    pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, TrustGrantError> {
+        ensure_json_size(
+            "verified_trustgrant_record",
+            bytes.len(),
+            MAX_PERSISTED_RECORD_JSON_BYTES,
+        )?;
+
+        serde_json::from_slice(bytes)
+            .map_err(|_error| TrustGrantError::InvalidPersistedVerifiedGrantRecord("record_json"))
     }
 
     /// Rehydrates one verified TrustGrant, verifying the keyed HMAC over the
@@ -1421,9 +1469,9 @@ mod tests {
     use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
     use trustgrant_error::TrustGrantError;
     use trustgrant_error::limits::{
-        MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_PUBLIC_KEY_MATERIAL_BYTES,
-        MAX_RESOURCE_TYPES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR, MAX_SELECTOR_VALUE_BYTES,
-        MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE,
+        MAX_AUDIENCE_ENTRIES, MAX_OPERATIONS_PER_SCOPE, MAX_PERSISTED_RECORD_JSON_BYTES,
+        MAX_PUBLIC_KEY_MATERIAL_BYTES, MAX_RESOURCE_TYPES, MAX_SELECTOR_EXPRESSIONS_PER_SELECTOR,
+        MAX_SELECTOR_VALUE_BYTES, MAX_SELECTOR_VALUES_PER_SELECTOR, MAX_SELECTORS_PER_SCOPE,
     };
     use trustgrant_revocation::{
         ProofFinality, RevocationRecord, RevocationSourceKind, RevocationStatus,
@@ -1638,6 +1686,67 @@ mod tests {
                 .map(|_| ()),
             Err(expected_error)
         );
+    }
+
+    #[test]
+    fn from_json_str_rejects_oversized_record_before_allocation() {
+        let record = keyed_record();
+        let mut value = serde_json::to_value(&record)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        // A ~1 MB canonical_bytes field. Without the pre-deserialization size
+        // gate this parses and fully allocates before the HMAC/signature layer
+        // rejects it (the exact probe from the DoS audit). With the gate it
+        // must fail fast with DocumentTooLarge before any serde allocation.
+        let oversized = "A".repeat(1024 * 1024);
+        value
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"))
+            .insert("canonical_bytes".to_owned(), Value::String(oversized));
+        let json = serde_json::to_string(&value)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        assert!(json.len() > MAX_PERSISTED_RECORD_JSON_BYTES);
+
+        assert_eq!(
+            VerifiedTrustGrantRecord::from_json_str(&json),
+            Err(TrustGrantError::DocumentTooLarge {
+                document: "verified_trustgrant_record",
+                max_bytes: MAX_PERSISTED_RECORD_JSON_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn from_json_bytes_rejects_oversized_record_before_allocation() {
+        let record = keyed_record();
+        let mut value = serde_json::to_value(&record)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        // An oversized integrity_hmac field exercises the byte entry point.
+        let oversized = "a".repeat(1024 * 1024);
+        value
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("record should serialize to object"))
+            .insert("integrity_hmac".to_owned(), Value::String(oversized));
+        let bytes = serde_json::to_vec(&value)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        assert!(bytes.len() > MAX_PERSISTED_RECORD_JSON_BYTES);
+
+        assert_eq!(
+            VerifiedTrustGrantRecord::from_json_bytes(&bytes),
+            Err(TrustGrantError::DocumentTooLarge {
+                document: "verified_trustgrant_record",
+                max_bytes: MAX_PERSISTED_RECORD_JSON_BYTES,
+            })
+        );
+    }
+
+    #[test]
+    fn from_json_str_roundtrips_valid_record() {
+        let record = keyed_record();
+        let json = serde_json::to_string(&record)
+            .unwrap_or_else(|error| panic!("record should serialize: {error}"));
+        let reparsed = VerifiedTrustGrantRecord::from_json_str(&json)
+            .unwrap_or_else(|error| panic!("record should deserialize: {error}"));
+        assert_eq!(reparsed, record);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use tracing;
 
 use trustgrant_document::{RawTrustGrantDocument, ValidatedTrustGrantDocument};
 use trustgrant_error::TrustGrantError;
+use trustgrant_error::limits::{MAX_OWNERSHIP_CHAIN_LENGTH, ensure_collection_limit};
 use trustgrant_ownership::{OwnershipChainVerifier, OwnershipTransitionVerifier};
 use trustgrant_ports::{VerificationContext, VerificationSources};
 use trustgrant_revocation::VerifiedRevocationState;
@@ -274,7 +275,18 @@ impl VerificationPipeline {
         let transition_verifier = OwnershipTransitionVerifier::new();
         let transitions = sources
             .ownership_source()
-            .resolve_ownership_transition_chain(&validated_document, context)?
+            .resolve_ownership_transition_chain(&validated_document, context)?;
+        // Enforce the chain-length cap BEFORE the per-transition verification
+        // loop, mirroring the bundle path. A buggy/compromised
+        // OwnershipTransitionProofSource returning an unbounded number of
+        // transitions would otherwise drive CPU amplification through
+        // per-transition cryptographic verification before the cap applies.
+        ensure_collection_limit(
+            "ownership_transition.chain",
+            transitions.len(),
+            MAX_OWNERSHIP_CHAIN_LENGTH,
+        )?;
+        let transitions = transitions
             .into_iter()
             .map(|raw_transition| {
                 transition_verifier.verify_raw_document(
@@ -425,6 +437,7 @@ mod tests {
     use trustgrant_domain::{AuthorityId, KeyId, TrustGrantId};
     use trustgrant_domain::{OwnershipProofKind, OwnershipVerificationRecord};
     use trustgrant_error::TrustGrantError;
+    use trustgrant_error::limits::MAX_OWNERSHIP_CHAIN_LENGTH;
     use trustgrant_ports::{
         AuthorityDiscoverySource, OwnershipTransitionProofSource, RevocationProofSource,
         VerificationContext, VerificationSources,
@@ -1489,5 +1502,67 @@ mod tests {
         let result =
             pipeline.verify_json_str(&valid_json("YWJj"), &FakeSignatureVerifier, metadata());
         assert_eq!(result, Err(TrustGrantError::SignatureVerificationFailed));
+    }
+
+    /// An ownership source that resolves an oversized chain of >32 parseable
+    /// transitions — the DoS probe from the audit. The pipeline must reject it
+    /// with the chain-length cap BEFORE any per-transition verification runs.
+    #[derive(Debug, Default)]
+    struct OversizedOwnershipSource;
+
+    impl OwnershipTransitionProofSource for OversizedOwnershipSource {
+        fn resolve_ownership_transition_chain(
+            &self,
+            _document: &ValidatedTrustGrantDocument,
+            _context: VerificationContext,
+        ) -> Result<Vec<RawOwnershipTransitionDocument>, TrustGrantError> {
+            (0..40)
+                .map(|_| {
+                    RawOwnershipTransitionDocument::parse_json_str(
+                        r#"{
+                          "transition_id":"tgt_123e4567-e89b-42d3-a456-426614174200",
+                          "version":0,
+                          "transition_series_id":"tgts_123e4567-e89b-42d3-a456-426614174201",
+                          "revision":1,
+                          "supersedes_transition_id":null,
+                          "origin_authority":"https://origin.example.com",
+                          "from_authority":"https://origin.example.com",
+                          "to_authority":"https://successor.example.com",
+                          "canonical_resource_scope":{"types":{"item":{"all":true,"allow":null,"deny":null}}},
+                          "global_constraints":null,
+                          "effective_at":"2026-04-07T12:00:00Z",
+                          "predecessor_signature":{"key_id":"origin-key-1","signature":"origin-signature"},
+                          "successor_acceptance":{"accepted_at":"2026-04-07T11:30:00Z","key_id":"successor-key-1","signature":"successor-signature"}
+                        }"#,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+        }
+    }
+
+    #[test]
+    fn verification_rejects_oversized_ownership_chain_before_per_transition_verification() {
+        let pipeline = VerificationPipeline::new();
+        let result = pipeline.verify_json_str_with_sources(
+            &valid_json(VALID_ED25519_SIGNATURE),
+            &FakeSignatureVerifier,
+            VerificationSources::new(
+                &FakeDiscoverySource,
+                &FakeRevocationSource,
+                &OversizedOwnershipSource,
+            ),
+            verification_context(),
+        );
+
+        // The specific limits error proves the cap is applied immediately
+        // after chain resolution and before the per-transition verification
+        // loop (which would otherwise surface a different, later error).
+        assert_eq!(
+            result,
+            Err(TrustGrantError::CollectionTooLarge {
+                field: "ownership_transition.chain",
+                max_items: MAX_OWNERSHIP_CHAIN_LENGTH,
+            })
+        );
     }
 }

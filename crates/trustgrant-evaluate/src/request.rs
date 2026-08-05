@@ -45,6 +45,19 @@ pub struct SelectorContext {
     /// `None` means no entry has been inserted for that kind yet.
     /// User-defined ("Other") kinds are never cached here.
     kind_index: [Option<usize>; 4],
+    /// Whether a collection limit was exceeded during population.
+    ///
+    /// Once set (by [`Self::insert`] hitting
+    /// [`MAX_REQUEST_SELECTOR_KINDS`] or [`MAX_REQUEST_VALUES_PER_KIND`]),
+    /// the context is invalid: it no longer reflects the full set of selector
+    /// values that were presented, and its surviving entries are an artifact
+    /// of *insertion order* rather than of the underlying content.
+    ///
+    /// A truncated context MUST be rejected rather than used to derive a
+    /// mint counter key, otherwise the surviving subset is order-dependent
+    /// and `max_per_user` accounting can be bypassed or mis-split. See
+    /// [`Self::stable_key`] and [`Self::is_truncated`].
+    truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +76,15 @@ impl SelectorContext {
     ///
     /// # Errors
     ///
-    /// Returns [`TrustGrantError`] when the selector kind or value is empty.
+    /// Returns [`TrustGrantError`] when the selector kind or value is empty,
+    /// or when inserting it would exceed
+    /// [`MAX_REQUEST_SELECTOR_KINDS`] or [`MAX_REQUEST_VALUES_PER_KIND`].
+    ///
+    /// Once ANY insert exceeds a collection limit, the context is marked
+    /// truncated ([`Self::is_truncated`]) and any subsequent
+    /// [`Self::stable_key`] fails closed: the surviving entries would
+    /// otherwise be an order-dependent subset, breaking the key's
+    /// insertion-order invariance.
     pub fn insert(
         &mut self,
         kind: impl Into<String>,
@@ -79,21 +100,32 @@ impl SelectorContext {
             .find(|entry| entry.kind.same_kind(&kind))
         {
             if !entry.values.iter().any(|existing| existing == &value) {
-                ensure_collection_limit(
+                if let Err(error) = ensure_collection_limit(
                     "request.selector_values",
                     entry.values.len().saturating_add(1),
                     MAX_REQUEST_VALUES_PER_KIND,
-                )?;
+                ) {
+                    // Fail closed: the value would not fit, so the surviving
+                    // entry set is an order-dependent subset. Mark the whole
+                    // context invalid so it can never key a mint counter.
+                    self.truncated = true;
+                    return Err(error);
+                }
                 entry.values.push(value);
             }
             return Ok(());
         }
 
-        ensure_collection_limit(
+        if let Err(error) = ensure_collection_limit(
             "request.selector_kinds",
             self.entries.len().saturating_add(1),
             MAX_REQUEST_SELECTOR_KINDS,
-        )?;
+        ) {
+            // Fail closed: see above. The rejected kind means the surviving
+            // set is order-dependent; the context must be rejected wholesale.
+            self.truncated = true;
+            return Err(error);
+        }
         let kind_index_slot = kind_index_for_selector_kind(&kind);
         self.entries.push(SelectorValues {
             kind,
@@ -141,6 +173,16 @@ impl SelectorContext {
         self.entries.is_empty()
     }
 
+    /// Whether a collection limit was exceeded during population.
+    ///
+    /// A truncated context must be rejected (deny) rather than used to derive
+    /// a mint counter key: its surviving entries are an order-dependent
+    /// subset, so [`Self::stable_key`] refuses to produce a key for it.
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
     /// A deterministic, canonical key over the selector context contents.
     ///
     /// The key must be invariant under case variants of built-in selector
@@ -150,8 +192,32 @@ impl SelectorContext {
     /// `max_per_user` by re-presenting the same principal under different
     /// kind spellings. Selector *values* are left as-is (actor names and
     /// user-defined values are identity).
-    #[must_use]
-    pub fn stable_key(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TrustGrantError::CollectionTooLarge`] when the context was
+    /// truncated ([`Self::is_truncated`]). A truncated context has an
+    /// order-dependent surviving subset, so it can never yield a counter key:
+    /// callers MUST treat this error as a hard deny rather than fall back to a
+    /// partial key.
+    ///
+    /// # Encoding (injectivity)
+    ///
+    /// The key is length-prefixed: every kind and value is emitted as
+    /// `{len}:{bytes}`, with values additionally preceded by `|` and each
+    /// kind terminated by `;`. Because every free-form field's byte length is
+    /// stated explicitly, frame characters (`|`, `:`, `;`) appearing *inside*
+    /// a value are consumed as part of that value's stated length and cannot
+    /// be confused with frame syntax. Distinct contents therefore always map
+    /// to distinct keys — no escaping is required.
+    pub fn stable_key(&self) -> Result<String, TrustGrantError> {
+        if self.truncated {
+            return Err(TrustGrantError::CollectionTooLarge {
+                field: "selector_context",
+                max_items: MAX_REQUEST_SELECTOR_KINDS,
+            });
+        }
+
         let mut entries: Vec<(&str, Vec<&str>)> = self
             .entries
             .iter()
@@ -166,7 +232,7 @@ impl SelectorContext {
             .collect();
         entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
 
-        entries
+        let key = entries
             .into_iter()
             .fold(String::new(), |mut key, (kind, values)| {
                 key.push_str(&kind.len().to_string());
@@ -180,7 +246,9 @@ impl SelectorContext {
                 });
                 key.push(';');
                 key
-            })
+            });
+
+        Ok(key)
     }
 }
 
@@ -406,7 +474,7 @@ impl MintContext {
     ///
     /// # Errors
     ///
-    /// Returns [`TrustGrantError::EmptyStringField`] if `quantity` is 0.
+    /// Returns [`TrustGrantError::InvalidMintQuantity`] if `quantity` is 0.
     /// Use 1 for single-item minting.
     pub const fn with_quantity(mut self, quantity: u64) -> Result<Self, TrustGrantError> {
         if quantity == 0 {
@@ -1119,13 +1187,13 @@ mod tests {
             .expect("insert should succeed");
 
         assert_eq!(
-            lower.stable_key(),
-            mixed.stable_key(),
+            lower.stable_key().unwrap(),
+            mixed.stable_key().unwrap(),
             "actor/Actor must collapse to the same stable key"
         );
         assert_eq!(
-            lower.stable_key(),
-            upper.stable_key(),
+            lower.stable_key().unwrap(),
+            upper.stable_key().unwrap(),
             "actor/ACTOR must collapse to the same stable key"
         );
     }
@@ -1148,7 +1216,7 @@ mod tests {
             .expect("insert should succeed");
 
         // Insertion ordering must not affect the key.
-        assert_eq!(first.stable_key(), second.stable_key());
+        assert_eq!(first.stable_key().unwrap(), second.stable_key().unwrap());
 
         // Actor values are identity: "Alice" != "alice".
         let mut other_case_value = SelectorContext::new();
@@ -1156,8 +1224,8 @@ mod tests {
             .insert("actor", "alice")
             .expect("insert should succeed");
         assert_ne!(
-            first.stable_key(),
-            other_case_value.stable_key(),
+            first.stable_key().unwrap(),
+            other_case_value.stable_key().unwrap(),
             "actor values are identity and must not be lowercased"
         );
 
@@ -1167,8 +1235,8 @@ mod tests {
             .insert("Team", "Alpha")
             .expect("insert should succeed");
         assert_ne!(
-            first.stable_key(),
-            other_case_kind.stable_key(),
+            first.stable_key().unwrap(),
+            other_case_kind.stable_key().unwrap(),
             "user-defined selector kinds are identity and must not be canonicalized"
         );
     }
@@ -1195,8 +1263,8 @@ mod tests {
             .expect("insert should succeed");
 
         assert_eq!(
-            lower.stable_key(),
-            mixed.stable_key(),
+            lower.stable_key().unwrap(),
+            mixed.stable_key().unwrap(),
             "authority/AUTHORITY and namespace/NameSpace must collapse to one key"
         );
     }
@@ -1370,6 +1438,129 @@ mod tests {
         let id = IntentId::new("  txn-001  ").expect("intent id should be valid");
 
         assert_eq!(id.as_str(), "txn-001");
+    }
+
+    #[test]
+    fn stable_key_is_invariant_under_insertion_order_in_limits() {
+        // The same content, inserted in different orders, must produce the
+        // same key as long as no collection limit is hit.
+        let mut forward = SelectorContext::new();
+        let mut reversed = SelectorContext::new();
+        let mut shuffled = SelectorContext::new();
+
+        for index in 0..MAX_REQUEST_VALUES_PER_KIND {
+            forward
+                .insert("namespace", format!("value_{index}"))
+                .expect("insert should succeed");
+        }
+        for index in (0..MAX_REQUEST_VALUES_PER_KIND).rev() {
+            reversed
+                .insert("namespace", format!("value_{index}"))
+                .expect("insert should succeed");
+        }
+        for index in (0..MAX_REQUEST_VALUES_PER_KIND).step_by(2) {
+            shuffled
+                .insert("namespace", format!("value_{index}"))
+                .expect("insert should succeed");
+        }
+        for index in (1..MAX_REQUEST_VALUES_PER_KIND).step_by(2) {
+            shuffled
+                .insert("namespace", format!("value_{index}"))
+                .expect("insert should succeed");
+        }
+
+        let forward_key = forward.stable_key().expect("in-limits context");
+        let reversed_key = reversed.stable_key().expect("in-limits context");
+        let shuffled_key = shuffled.stable_key().expect("in-limits context");
+
+        assert_eq!(
+            forward_key, reversed_key,
+            "in-limits contexts must agree regardless of value insertion order"
+        );
+        assert_eq!(
+            forward_key, shuffled_key,
+            "in-limits contexts must agree regardless of overall insertion order"
+        );
+        assert!(!forward.is_truncated());
+        assert!(!reversed.is_truncated());
+        assert!(!shuffled.is_truncated());
+    }
+
+    #[test]
+    fn truncated_context_is_rejected_deterministically_regardless_of_order() {
+        // Over the per-kind value limit: forward vs reversed insertion must
+        // both be REJECTED (fail closed) rather than produce two different
+        // order-dependent surviving keys.
+        let mut forward = SelectorContext::new();
+        let mut reversed = SelectorContext::new();
+
+        for index in 0..=MAX_REQUEST_VALUES_PER_KIND {
+            // The overflow insert returns Err AND marks the context truncated.
+            let _discarded = forward.insert("namespace", format!("value_{index}"));
+        }
+        for index in (0..=MAX_REQUEST_VALUES_PER_KIND).rev() {
+            let _discarded = reversed.insert("namespace", format!("value_{index}"));
+        }
+
+        assert!(forward.is_truncated());
+        assert!(reversed.is_truncated());
+
+        let forward_key = forward.stable_key();
+        let reversed_key = reversed.stable_key();
+        assert!(
+            forward_key.is_err(),
+            "a truncated context must never yield a usable key"
+        );
+        assert!(
+            reversed_key.is_err(),
+            "a truncated context must never yield a usable key"
+        );
+        assert_eq!(
+            forward_key, reversed_key,
+            "both insertion orders must reject a truncated context identically"
+        );
+
+        // Over the per-kind limit: 40 distinct kinds must be rejected for both
+        // insertion orders, never silently reduced to a different subset.
+        let mut many_kinds = SelectorContext::new();
+        for index in 0..=MAX_REQUEST_SELECTOR_KINDS {
+            let _discarded = many_kinds.insert(format!("kind_{index}"), "value");
+        }
+        assert!(many_kinds.is_truncated());
+        assert!(many_kinds.stable_key().is_err());
+    }
+
+    #[test]
+    fn stable_key_distinguishes_values_containing_frame_characters() {
+        // Frame characters inside values (`|`, `:`, `;`) must not make the
+        // key ambiguous: distinct values must map to distinct keys. The
+        // length-prefix framing disambiguates them without escaping.
+        let mut colon = SelectorContext::new();
+        colon
+            .insert("namespace", "a:b")
+            .expect("insert should succeed");
+        let mut pipe = SelectorContext::new();
+        pipe.insert("namespace", "a|b")
+            .expect("insert should succeed");
+        let mut semi = SelectorContext::new();
+        semi.insert("namespace", "a;b")
+            .expect("insert should succeed");
+        let mut plain = SelectorContext::new();
+        plain
+            .insert("namespace", "ab")
+            .expect("insert should succeed");
+
+        let colon_key = colon.stable_key().expect("in-limits context");
+        let pipe_key = pipe.stable_key().expect("in-limits context");
+        let semi_key = semi.stable_key().expect("in-limits context");
+        let plain_key = plain.stable_key().expect("in-limits context");
+
+        assert_ne!(colon_key, pipe_key);
+        assert_ne!(colon_key, semi_key);
+        assert_ne!(colon_key, plain_key);
+        assert_ne!(pipe_key, semi_key);
+        assert_ne!(pipe_key, plain_key);
+        assert_ne!(semi_key, plain_key);
     }
 
     fn fixed_timestamp(

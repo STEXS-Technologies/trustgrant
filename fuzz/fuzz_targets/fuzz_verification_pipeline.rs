@@ -7,7 +7,7 @@ use trustgrant::{
     AuthorityId, AuthorityKeyRecord, DelegatedPrincipalRef, OwnershipProofKind,
     OwnershipVerificationRecord, ProofFinality, ResolvedSignerBinding, RevocationRecord,
     RevocationSourceKind, RevocationStatus, SignatureProfile, SignatureVerificationRequest,
-    SignatureVerifier, TrustGrantError, VerificationMetadata, VerificationPipeline,
+    SignatureVerifier, TrustGrantError, TrustGrantId, VerificationMetadata, VerificationPipeline,
     VerificationPosture, VerifiedRevocationState, document::RawTrustGrantDocument,
 };
 
@@ -79,7 +79,12 @@ fn build_metadata(doc: &RawTrustGrantDocument) -> Result<VerificationMetadata, T
         .as_ref()
         .is_some_and(|revocation| revocation.revocable)
     {
-        VerifiedRevocationState::Checked(RevocationRecord::new(
+        // Bind the record to the document's own grant id so revocable
+        // documents reach the verification success branch instead of being
+        // rejected by the round-6 grant-binding check (`RevocationRecord::new`
+        // uses the nil sentinel and always mismatches a real document).
+        VerifiedRevocationState::Checked(RevocationRecord::for_grant(
+            doc.trustgrant_id.parse::<TrustGrantId>()?,
             RevocationStatus::Active,
             RevocationSourceKind::Api,
             ProofFinality::Observed,

@@ -118,8 +118,18 @@ macro_rules! prefixed_uuid_newtype {
             }
 
             /// UUID-backed protocol ID should be used for storage or comparison.
+            ///
+            /// This constructor bypasses the RFC 4122 UUIDv4/variant check that
+            /// [`FromStr`], serde, and [`generate`](Self::generate) all enforce,
+            /// so it is deliberately not part of the public API: a non-v4 or nil
+            /// id built here cannot be round-tripped through `FromStr`/serde and
+            /// is never a valid wire id. It exists only for crate-internal use
+            /// (constructing a reserved sentinel id and tests). `#[allow(dead_code)]`
+            /// because, besides [`TrustGrantId::unbound_sentinel`], it is only
+            /// exercised from `#[cfg(test)]`.
+            #[allow(dead_code)]
             #[must_use]
-            pub const fn from_uuid(value: Uuid) -> Self {
+            pub(crate) const fn from_uuid(value: Uuid) -> Self {
                 Self(value)
             }
 
@@ -177,6 +187,22 @@ prefixed_uuid_newtype!(
     ///
     /// Uses a UUIDv4 with the `tgts_` prefix.
     TransitionSeriesId, "tgts");
+
+impl TrustGrantId {
+    /// Returns the reserved nil-UUID sentinel used by the revocation crate's
+    /// `UNBOUND_GRANT_ID`.
+    ///
+    /// This is the single intentional non-v4 [`TrustGrantId`] in the protocol.
+    /// It cannot be produced by [`FromStr`], serde, or [`generate`](Self::generate)
+    /// — every parsing path rejects the nil UUID — so a sentinel record is
+    /// never mistaken for a legitimate grant binding and always fails closed in
+    /// the verification pipeline's grant-binding check.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn unbound_sentinel() -> Self {
+        Self::from_uuid(Uuid::nil())
+    }
+}
 
 #[cfg(test)]
 #[allow(
@@ -282,6 +308,28 @@ mod tests {
         let id = TransitionSeriesId::from_uuid(uuid);
         assert_eq!(id.as_uuid(), uuid);
         assert!(id.to_string().starts_with("tgts_"));
+    }
+
+    #[test]
+    fn unbound_sentinel_is_the_only_non_v4_id_and_never_round_trips() {
+        // `from_uuid` is `pub(crate)` (not public), so the nil sentinel is the
+        // single non-v4 id reachable from outside the crate, and it must not
+        // be re-constructible from wire input — otherwise a sentinel-bound
+        // record could be mistaken for a legitimate grant binding.
+        let sentinel = TrustGrantId::unbound_sentinel();
+        assert_eq!(sentinel.as_uuid(), Uuid::nil());
+        assert!(
+            sentinel.to_string().parse::<TrustGrantId>().is_err(),
+            "a non-v4 id must not round-trip through FromStr"
+        );
+
+        // Generated and wire-parsed ids are always RFC 4122 v4.
+        let generated = TrustGrantId::generate();
+        assert_eq!(generated.as_uuid().get_version_num(), 4);
+        assert!(
+            generated.to_string().parse::<TrustGrantId>().is_ok(),
+            "a v4 id must round-trip"
+        );
     }
 
     #[test]

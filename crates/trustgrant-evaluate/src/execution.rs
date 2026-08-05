@@ -753,6 +753,13 @@ pub enum InMemoryExecutionError {
     MissingEnvelopeExpiry,
     /// The request's operation envelope has already expired at execution time.
     ExpiredMutationEnvelope,
+    /// The audience-principal selector context exceeded its collection limits,
+    /// so it cannot be used to key a per-principal mint counter.
+    ///
+    /// This is a fail-closed denial: a truncated context has an
+    /// order-dependent surviving subset, so deriving a counter key from it
+    /// would allow `max_per_user` accounting to be split or bypassed.
+    TruncatedSelectorContext,
 }
 
 impl Display for InMemoryExecutionError {
@@ -772,6 +779,9 @@ impl Display for InMemoryExecutionError {
             Self::ExpiredMutationEnvelope => {
                 formatter.write_str("mutation request envelope has expired")
             }
+            Self::TruncatedSelectorContext => formatter.write_str(
+                "audience-principal selector context exceeded its limits and must be rejected",
+            ),
         }
     }
 }
@@ -820,16 +830,25 @@ impl InMemoryAtomicInventoryExecutor {
     fn mint_keys(
         grant: &VerifiedTrustGrant,
         request: &MutationRequest,
-    ) -> (MintTotalKey, MintPrincipalKey) {
+    ) -> Result<(MintTotalKey, MintPrincipalKey), InMemoryExecutionError> {
         let total_key = MintTotalKey {
             grant_id: grant.lineage().trustgrant_id(),
             resource_type: request.request().resource().resource_type().clone(),
         };
+        // A truncated audience-principal context cannot be used to key the
+        // per-principal counter: its surviving entries are order-dependent.
+        // Fail closed — deny the mutation rather than split/bypass the
+        // per-principal `max_per_user` limit.
+        let principal_context = request
+            .request()
+            .audience_principal_context()
+            .stable_key()
+            .map_err(|_error| InMemoryExecutionError::TruncatedSelectorContext)?;
         let principal_key = MintPrincipalKey {
             total_key: total_key.clone(),
-            principal_context: request.request().audience_principal_context().stable_key(),
+            principal_context,
         };
-        (total_key, principal_key)
+        Ok((total_key, principal_key))
     }
 
     fn advance(value: u64, delta: u64) -> Result<u64, InMemoryExecutionError> {
@@ -894,7 +913,7 @@ impl AtomicInventoryExecutor for InMemoryAtomicInventoryExecutor {
             return Err(InMemoryExecutionError::ExpiredMutationEnvelope);
         }
 
-        let (mint_total_key, mint_principal_key) = Self::mint_keys(grant, &request);
+        let (mint_total_key, mint_principal_key) = Self::mint_keys(grant, &request)?;
         let evaluation_request = if request.is_mint() {
             // Preserve the requested_quantity from the caller-supplied mint context
             // (e.g. a test harness) while overriding counters with authoritative state.
@@ -1538,6 +1557,10 @@ mod tests {
         assert_eq!(
             format!("{}", InMemoryExecutionError::ExpiredMutationEnvelope),
             "mutation request envelope has expired"
+        );
+        assert_eq!(
+            format!("{}", InMemoryExecutionError::TruncatedSelectorContext),
+            "audience-principal selector context exceeded its limits and must be rejected"
         );
     }
 
